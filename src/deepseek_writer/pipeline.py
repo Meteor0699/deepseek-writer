@@ -1681,6 +1681,7 @@ class _PipelineRunner:
 
         proposed = self.output_dir / "proposed-state.json"
         extractor_role, extractor_model = stage_model(self.config, "extract-state")
+        extractor_mode = "thinking"
         def extract_action() -> TokenUsage:
             if self.writer_prefix is None:
                 result = self.operations.extract_state(
@@ -1689,6 +1690,7 @@ class _PipelineRunner:
                     proposed,
                     model=extractor_model.model,
                     system=self.system,
+                    mode=extractor_mode,
                     raise_errors=True,
                 )
             else:
@@ -1709,6 +1711,7 @@ class _PipelineRunner:
                     model=extractor_model.model,
                     system=prompt.system_message,
                     user_prompt=prompt.user_message,
+                    mode=extractor_mode,
                     raise_errors=True,
                 )
             return parse_token_usage(getattr(result, "response", None))
@@ -1720,7 +1723,7 @@ class _PipelineRunner:
             model=extractor_model.model,
             role=extractor_role,
             provider=extractor_model.provider,
-            thinking_mode=extractor_model.thinking,
+            thinking_mode="on",
         )
         self._commit_state(proposed)
         self.checkpoint.current_stage = None

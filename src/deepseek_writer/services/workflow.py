@@ -382,7 +382,7 @@ class CreationWorkflow:
                 "state_extractor": {
                     "provider": "deepseek",
                     "model": models.state_extractor,
-                    "thinking": "off",
+                    "thinking": "on",
                 },
             },
             "evaluation_mode": "model",

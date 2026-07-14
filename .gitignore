@@ -17,6 +17,7 @@ projects/
 exports/
 build/dist/
 build/work/
+build/pyinstaller-cache/
 *.spec.bak
 *.exe
 *.msi

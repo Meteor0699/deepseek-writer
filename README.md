@@ -141,10 +141,10 @@ powershell -ExecutionPolicy Bypass -File ".\build\build.ps1"
 成功后双击：
 
 ```text
-build\dist\DeepSeekWriterStudio.exe
+build\dist\DeepSeekWriterStudio\DeepSeekWriterStudio.exe
 ```
 
-构建使用 [DeepSeekWriterStudio.spec](build/DeepSeekWriterStudio.spec)，窗口模式不打开控制台。发布前仍应在干净 Windows 10/11 机器上验证启动、Qt 插件、网络代理、字体和 Word 导出。
+构建使用 [DeepSeekWriterStudio.spec](build/DeepSeekWriterStudio.spec)，窗口模式不打开控制台。桌面程序使用 PyInstaller `onedir` 便携目录发布，避免单文件启动时在 `%TEMP%` 解压 PySide6 DLL 所导致的 `Failed to extract entry` 或 `decompression resulted in return code -1`。运行和复制时必须保留整个 `build\dist\DeepSeekWriterStudio` 文件夹，不能只移动其中的 EXE。打包关闭 UPX，降低安全软件误报或拦截运行库的概率。发布前仍应在干净 Windows 10/11 机器上验证启动、Qt 插件、网络代理、字体和 Word 导出。
 
 ### 当前桌面版边界
 

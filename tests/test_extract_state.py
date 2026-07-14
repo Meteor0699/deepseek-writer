@@ -85,6 +85,50 @@ def test_extract_state_validates_then_atomically_writes(
     assert not output.with_suffix(".json.metadata.json").exists()
 
 
+def test_extract_state_keeps_thinking_with_expanded_json_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, schema = source_files(tmp_path)
+    output = tmp_path / "state.json"
+    captured: list[tuple[str, int, bool]] = []
+
+    def capture_request(*args: object, **kwargs: object) -> cli.GenerationResult:
+        captured.append((str(args[2]), int(args[3]), bool(args[7])))
+        return generation(valid_state_json())
+
+    monkeypatch.setattr(cli, "request_generation", capture_request)
+
+    result = cli.run_extract_state(source, schema, output, raise_errors=True)
+
+    assert result.text == valid_state_json()
+    assert captured == [("thinking", cli.STATE_EXTRACTION_MAX_TOKENS, True)]
+    assert cli.STATE_EXTRACTION_MAX_TOKENS == 40960
+
+
+def test_extract_state_reports_truncated_model_json_clearly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, schema = source_files(tmp_path)
+    output = tmp_path / "state.json"
+    response = SimpleNamespace(
+        usage=None,
+        choices=[SimpleNamespace(finish_reason="length")],
+    )
+    truncated = cli.GenerationResult(
+        '{"world_settings": ["沿海小城"]',
+        response,
+        Settings("mock-key", "https://mock.invalid", "deepseek-v4-flash"),
+        0.0,
+    )
+    monkeypatch.setattr(cli, "request_generation", lambda *args, **kwargs: truncated)
+
+    result = CliRunner().invoke(cli.app, ["extract-state", str(source), str(schema), str(output)])
+
+    assert result.exit_code == 2
+    assert "model response was truncated" in result.output
+    assert not output.exists()
+
+
 def test_extract_state_accepts_complex_model_character_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

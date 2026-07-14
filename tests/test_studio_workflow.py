@@ -191,7 +191,7 @@ def test_workflow_uses_global_api_model_configuration_without_persisting_key(tmp
         "critic": {"provider": "deepseek", "model": "critic-custom", "thinking": "off"},
         "evaluator": {"provider": "deepseek", "model": "evaluator-custom", "thinking": "adaptive"},
         "review_context_builder": {"provider": "deepseek", "model": "context-custom", "thinking": "off"},
-        "state_extractor": {"provider": "deepseek", "model": "state-custom", "thinking": "off"},
+        "state_extractor": {"provider": "deepseek", "model": "state-custom", "thinking": "on"},
     }
     assert backend.last_pipeline_config["prompt_cache_strategy"] == "off"
     assert backend.last_pipeline_config["max_revisions"] == 3

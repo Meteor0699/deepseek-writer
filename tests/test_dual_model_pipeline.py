@@ -43,6 +43,18 @@ def test_dual_model_stage_routing(tmp_path: Path) -> None:
     assert stage_models["polish-attempt-1"] == "flash-test"
     assert stage_models["eval-attempt-1"] == "pro-test"
     assert stage_models["extract-state"] == "flash-test"
+    assert mock.extract_state_modes == ["thinking"]
+
+
+def test_state_extractor_keeps_thinking_for_legacy_off_configuration(tmp_path: Path) -> None:
+    data = dual_config()
+    config = load_pipeline_config(write_config(tmp_path, data))
+    mock = MockPipelineOperations([90])
+
+    report = run_pipeline(config, operations=mock.operations())
+
+    assert report.status == "success"
+    assert mock.extract_state_modes == ["thinking"]
 
 
 def test_passing_model_review_feedback_gets_one_bounded_writer_revision(tmp_path: Path) -> None:
