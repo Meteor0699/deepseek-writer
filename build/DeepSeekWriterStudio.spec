@@ -1,0 +1,51 @@
+# -*- mode: python ; coding: utf-8 -*-
+
+from pathlib import Path
+
+project_root = Path(SPEC).resolve().parent.parent
+
+analysis = Analysis(
+    [str(project_root / "src" / "deepseek_writer" / "studio.py")],
+    pathex=[str(project_root / "src")],
+    binaries=[],
+    datas=[],
+    hiddenimports=[
+        "deepseek_writer.app.main",
+        "deepseek_writer.app.main_window",
+        "deepseek_writer.services.api_configuration",
+        "deepseek_writer.services.credentials",
+        "deepseek_writer.services.workflow",
+        "deepseek_writer.project.repository",
+        "docx",
+        "keyring",
+        "keyring.backends.Windows",
+        "lxml.etree",
+        "win32ctypes.pywin32",
+    ],
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["tkinter"],
+    noarchive=False,
+    optimize=0,
+)
+pyz = PYZ(analysis.pure)
+
+executable = EXE(
+    pyz,
+    analysis.scripts,
+    analysis.binaries,
+    analysis.datas,
+    [],
+    name="DeepSeekWriterStudio",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    console=False,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+)

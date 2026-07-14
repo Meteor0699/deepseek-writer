@@ -1,0 +1,22 @@
+schema_version: "1.0"
+project_name: "雾城档案"
+chapter_id: "chapter-001"
+chapter_brief: "chapter-001-brief.md"
+state_input: "fiction-project-state.example.json"
+output_dir: "outputs/chapter-001"
+
+model: "deepseek-v4-flash"
+system_prompt_file: null
+
+evaluation_mode: "local"
+evaluation_model: null
+quality_gate_mode: "auto"
+prompt_cache_strategy: "stable_prefix"
+rubric: "eval-rubric.yaml"
+
+min_score: 75
+max_revisions: 2
+tie_tolerance: 0.01
+
+commit_state: false
+state_output: null

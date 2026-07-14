@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "deepseek-writer"
+version = "0.1.0"
+description = "Safe local CLI adapter for DeepSeek writing workflows"
+requires-python = ">=3.11"
+dependencies = ["openai>=1.0", "pydantic>=2.0", "PyYAML>=6.0", "tenacity>=8.0", "typer>=0.12"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pytest-cov>=5.0", "respx>=0.21", "ruff>=0.6", "mypy>=1.10"]
+desktop = [
+    "PySide6-Essentials>=6.7,<7",
+    "keyring>=25,<26",
+    "pywin32-ctypes>=0.2.3,<1",
+    "python-docx>=1.1,<2",
+]
+build = ["pyinstaller>=6.10,<7"]
+
+[project.scripts]
+dswriter = "deepseek_writer.cli:app"
+deepseek-writer-studio = "deepseek_writer.app.main:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/deepseek_writer"]

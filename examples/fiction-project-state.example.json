@@ -1,0 +1,25 @@
+{
+  "world_settings": ["故事发生在一座沿海小城"],
+  "character_profiles": {
+    "林夏": "谨慎的档案员",
+    "周明": "谨慎的调查搭档"
+  },
+  "character_relationships": ["林夏与周明是调查搭档"],
+  "events": ["车站时钟在雨夜停止"],
+  "timeline": ["第一天夜间：林夏发现异常"],
+  "locations": ["旧车站"],
+  "foreshadows": ["停止的时钟"],
+  "resolved_foreshadows": [],
+  "unresolved_foreshadows": ["停止的时钟"],
+  "character_goals": {
+    "林夏": "查明车站异常"
+  },
+  "character_known_information": {
+    "林夏": ["时钟停在十二点"]
+  },
+  "character_unknown_information": {
+    "林夏": ["谁让时钟停止"]
+  },
+  "protected_facts": ["林夏尚不知道幕后人物身份"],
+  "next_chapter_beats": ["核对车站值班记录"]
+}

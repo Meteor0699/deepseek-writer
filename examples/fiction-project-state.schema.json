@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FictionProjectStateExample",
+  "type": "object",
+  "properties": {
+    "world_settings": {"type": "array", "items": {"type": "string"}},
+    "character_profiles": {"type": "object", "additionalProperties": {"type": "string"}},
+    "character_relationships": {"type": "array", "items": {"type": "string"}},
+    "events": {"type": "array", "items": {"type": "string"}},
+    "timeline": {"type": "array", "items": {"type": "string"}},
+    "locations": {"type": "array", "items": {"type": "string"}},
+    "foreshadows": {"type": "array", "items": {"type": "string"}},
+    "resolved_foreshadows": {"type": "array", "items": {"type": "string"}},
+    "unresolved_foreshadows": {"type": "array", "items": {"type": "string"}},
+    "character_goals": {"type": "object", "additionalProperties": {"type": "string"}},
+    "character_known_information": {
+      "type": "object",
+      "additionalProperties": {"type": "array", "items": {"type": "string"}}
+    },
+    "character_unknown_information": {
+      "type": "object",
+      "additionalProperties": {"type": "array", "items": {"type": "string"}}
+    },
+    "protected_facts": {"type": "array", "items": {"type": "string"}},
+    "next_chapter_beats": {"type": "array", "items": {"type": "string"}}
+  },
+  "required": [
+    "world_settings",
+    "character_profiles",
+    "character_relationships",
+    "events",
+    "timeline",
+    "locations",
+    "foreshadows",
+    "resolved_foreshadows",
+    "unresolved_foreshadows",
+    "character_goals",
+    "character_known_information",
+    "character_unknown_information",
+    "protected_facts",
+    "next_chapter_beats"
+  ],
+  "additionalProperties": false
+}

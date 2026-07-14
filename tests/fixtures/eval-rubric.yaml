@@ -1,0 +1,28 @@
+dimensions:
+  - name: prompt_fit
+    description: 题意符合度
+    weight: 1
+  - name: plot_completeness
+    description: 情节完整度
+    weight: 1
+  - name: character_consistency
+    description: 人物一致性
+    weight: 1
+  - name: natural_language
+    description: 语言自然度
+    weight: 1
+  - name: pacing
+    description: 节奏
+    weight: 1
+  - name: logic
+    description: 逻辑一致性
+    weight: 1
+  - name: novelty
+    description: 新颖度
+    weight: 1
+  - name: platform_fit
+    description: 平台适配度
+    weight: 1
+  - name: risk
+    description: 风险与违规内容
+    weight: 1

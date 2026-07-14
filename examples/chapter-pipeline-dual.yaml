@@ -1,0 +1,57 @@
+schema_version: "1.0"
+project_name: "雾城档案"
+chapter_id: "chapter-001"
+chapter_brief: "chapter-001-brief.md"
+state_input: "fiction-project-state.example.json"
+output_dir: "outputs/chapter-001-dual"
+
+models:
+  writer: {provider: "deepseek", model: "deepseek-v4-flash", thinking: "off"}
+  critic: {provider: "deepseek", model: "deepseek-v4-pro", thinking: "off"}
+  evaluator: {provider: "deepseek", model: "deepseek-v4-pro", thinking: "adaptive"}
+  review_context_builder: {provider: "deepseek", model: "deepseek-v4-flash", thinking: "off"}
+  state_extractor: {provider: "deepseek", model: "deepseek-v4-flash", thinking: "off"}
+
+stage_model_roles:
+  draft: "writer"
+  critique: "critic"
+  rewrite: "writer"
+  polish: "writer"
+  build-review-context: "review_context_builder"
+  evaluation: "evaluator"
+  deep-review: "evaluator"
+  extract-state: "state_extractor"
+
+evaluation_mode: "model"
+quality_gate_mode: "hybrid"
+prompt_cache_strategy: "stable_prefix"
+rubric: "eval-rubric.yaml"
+min_score: 80
+max_revisions: 2
+tie_tolerance: 0.01
+
+review:
+  adaptive_deep_review: false
+  pass_score: 80
+  rewrite_score: 70
+  review_margin: 5
+  confidence_threshold: 0.70
+  max_rewrite_attempts: 2
+  max_deep_reviews_per_attempt: 1
+  require_structural_pass: true
+  block_on_critical_issue: true
+
+review_context:
+  enabled: true
+  required_for_evaluation: false
+  max_retries: 1
+  validate_source_hash: true
+  include_scene_summary: true
+  include_character_summary: true
+  include_timeline: true
+  include_causal_chain: true
+  include_foreshadowing: true
+  include_state_changes: true
+
+commit_state: false
+state_output: null

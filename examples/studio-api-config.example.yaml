@@ -1,0 +1,11 @@
+schema_version: "1.0"
+base_url: "https://api.deepseek.com"
+models:
+  writer: "deepseek-v4-flash"
+  critic: "deepseek-v4-pro"
+  evaluator: "deepseek-v4-pro"
+  review_context_builder: "deepseek-v4-flash"
+  state_extractor: "deepseek-v4-flash"
+cache_enabled: true
+max_revisions: 2
+deep_review_enabled: false

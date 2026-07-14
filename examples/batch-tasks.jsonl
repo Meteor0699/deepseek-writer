@@ -1,0 +1,3 @@
+{"id":"draft-prompt","command":"generate","input":"写一段不超过二百字的悬疑场景梗概。","output":"generated/scene-outline.md","parameters":{"mode":"non-thinking","format":"markdown"}}
+{"id":"compare-candidates","command":"compare","output":"generated/comparison.json","parameters":{"inputs":["candidate-a.md","candidate-b.md"],"rubric":"eval-rubric.yaml"}}
+{"id":"extract-project-state","command":"extract-state","input":"candidate-a.md","output":"generated/project-state.json","parameters":{"schema":"fiction-project-state.schema.json"}}

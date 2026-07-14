@@ -1,0 +1,348 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from PySide6.QtWidgets import QApplication, QLineEdit, QMessageBox
+from PySide6.QtTest import QSignalSpy
+
+from deepseek_writer.app.dialogs import NewProjectDialog
+from deepseek_writer.app.main_window import MainWindow, default_studio_root
+from deepseek_writer.services.api_configuration import ConnectivityResult
+from deepseek_writer.services.controller import TaskEvent, TaskStatus
+
+from studio_helpers import MockStudioBackend, mock_api_configuration
+
+
+def application() -> QApplication:
+    return QApplication.instance() or QApplication([])
+
+
+def test_main_window_imports_and_starts_offscreen(tmp_path: Path) -> None:
+    app = application()
+    window = MainWindow(
+        tmp_path / "projects",
+        tmp_path / "exports",
+        backend=MockStudioBackend(),
+        api_configuration=mock_api_configuration(tmp_path),
+    )
+
+    assert window.objectName() == "deepseekWriterStudioMainWindow"
+    assert window.windowTitle() == "DeepSeek Writer Studio"
+    assert window.tabs.count() == 5
+    assert window.tabs.tabText(3) == "模型与 API"
+    assert window.project_list.count() == 0
+    assert window.api_key_edit.echoMode() == QLineEdit.EchoMode.Password
+
+    window.close()
+    app.processEvents()
+
+
+def test_api_key_visibility_is_explicit_and_returns_to_masked_mode(tmp_path: Path) -> None:
+    app = application()
+    window = MainWindow(
+        tmp_path / "projects",
+        tmp_path / "exports",
+        backend=MockStudioBackend(),
+        api_configuration=mock_api_configuration(tmp_path),
+    )
+    window.api_key_edit.setText("not-logged-secret")
+
+    window.toggle_api_key_visibility()
+    assert window.api_key_edit.echoMode() == QLineEdit.EchoMode.Normal
+    assert window._api_key_reveal_timer.interval() == 5_000
+    window.hide_api_key()
+    assert window.api_key_edit.echoMode() == QLineEdit.EchoMode.Password
+
+    window.close()
+    app.processEvents()
+
+
+def test_qt_bridge_relays_background_task_event(tmp_path: Path) -> None:
+    app = application()
+    window = MainWindow(
+        tmp_path / "projects",
+        tmp_path / "exports",
+        backend=MockStudioBackend(),
+        api_configuration=mock_api_configuration(tmp_path),
+    )
+    received: list[object] = []
+    window.bridge.event_received.connect(received.append)
+    event = TaskEvent("task-1", TaskStatus.RUNNING, "mock pipeline", 50)
+
+    window.bridge._relay_event(event)
+    app.processEvents()
+
+    assert received == [event]
+    window.close()
+
+
+def test_new_project_dialog_returns_typed_values() -> None:
+    app = application()
+    dialog = NewProjectDialog()
+    dialog.title_edit.setText("雨夜时钟")
+    dialog.premise_edit.setPlainText("旧车站时钟停在午夜。")
+    dialog.genre_edit.setText("悬疑")
+    dialog.audience_edit.setText("成年读者")
+    dialog.target_words.setValue(300_000)
+
+    values = dialog.values()
+
+    assert values.title == "雨夜时钟"
+    assert values.premise == "旧车站时钟停在午夜。"
+    assert values.target_words == 300_000
+    dialog.close()
+    app.processEvents()
+
+
+def test_window_loads_and_saves_project_model_settings(tmp_path: Path) -> None:
+    app = application()
+    window = MainWindow(
+        tmp_path / "projects",
+        tmp_path / "exports",
+        backend=MockStudioBackend(),
+        api_configuration=mock_api_configuration(tmp_path),
+    )
+    _, paths = window.repository.create("雨夜时钟", "旧车站时钟停在午夜。")
+    window.current_project_path = paths.root
+    window.load_current_project()
+    window.writer_model_edit.setText("flash-custom")
+    window.review_model_edit.setText("pro-custom")
+    window.evaluator_model_edit.setText("eval-custom")
+    window.review_context_model_edit.setText("context-custom")
+    window.state_model_edit.setText("state-custom")
+    window.api_base_url_edit.setText("https://gateway.example.test")
+    window.api_key_edit.setText("credential-only-secret")
+    window.cache_checkbox.setChecked(False)
+    window.revisions_spin.setValue(3)
+
+    window.save_project_settings()
+
+    saved = window.repository.load(paths.root)
+    assert saved.writing_model == "flash-custom"
+    assert saved.review_model == "pro-custom"
+    assert saved.cache_enabled is False
+    assert saved.max_revisions == 3
+    api_configuration = window.api_configuration.load()
+    assert api_configuration.base_url == "https://gateway.example.test"
+    assert api_configuration.models.evaluator == "eval-custom"
+    assert window.api_configuration.has_api_key() is True
+    assert "credential-only-secret" not in window.api_configuration.path.read_text(encoding="utf-8")
+    assert window.api_key_edit.text() == ""
+    assert "credential-only-secret" not in window.log_output.toPlainText()
+    assert list(tmp_path.rglob("*.sqlite")) == []
+    window.close()
+    app.processEvents()
+
+
+def test_session_only_save_never_persists_key(tmp_path: Path) -> None:
+    app = application()
+    api_configuration = mock_api_configuration(tmp_path, None)
+    window = MainWindow(
+        tmp_path / "projects",
+        tmp_path / "exports",
+        backend=MockStudioBackend(),
+        api_configuration=api_configuration,
+    )
+    window.session_only_radio.setChecked(True)
+    window.api_key_edit.setText("session-only-secret")
+
+    window.save_project_settings()
+
+    assert api_configuration.has_session_api_key() is True
+    assert api_configuration.has_saved_api_key() is False
+    assert window.api_key_edit.text() == ""
+    assert "session-only-secret" not in api_configuration.path.read_text(encoding="utf-8")
+    assert "session-only-secret" not in window.log_output.toPlainText()
+    window.close()
+    assert api_configuration.has_session_api_key() is False
+    app.processEvents()
+
+
+def test_delete_key_clears_saved_and_session_secrets_but_keeps_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = application()
+    api_configuration = mock_api_configuration(tmp_path, "saved-secret")
+    api_configuration.save(api_configuration.load())
+    api_configuration.set_session_api_key("session-secret")
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+    window = MainWindow(
+        tmp_path / "projects",
+        tmp_path / "exports",
+        backend=MockStudioBackend(),
+        api_configuration=api_configuration,
+    )
+    original_models = api_configuration.load().models
+
+    window.delete_api_key()
+
+    assert api_configuration.has_saved_api_key() is False
+    assert api_configuration.has_session_api_key() is False
+    assert api_configuration.load().models == original_models
+    window.close()
+    app.processEvents()
+
+
+def test_api_connectivity_bridge_runs_mock_check_off_the_ui_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = application()
+    api_configuration = mock_api_configuration(tmp_path)
+    result = ConnectivityResult(
+        success=True,
+        message="verified",
+        available_models=["writer-model"],
+        missing_models=[],
+    )
+    captured: list[tuple[object, str | None]] = []
+
+    def mock_test(configuration: object, api_key: str | None) -> ConnectivityResult:
+        captured.append((configuration, api_key))
+        return result
+
+    monkeypatch.setattr(api_configuration, "test_connection", mock_test)
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: QMessageBox.StandardButton.Ok)
+    window = MainWindow(
+        tmp_path / "projects",
+        tmp_path / "exports",
+        backend=MockStudioBackend(),
+        api_configuration=api_configuration,
+    )
+    received: list[object] = []
+    window.api_test_bridge.test_completed.connect(received.append)
+    signal_spy = QSignalSpy(window.api_test_bridge.test_completed)
+
+    configuration = api_configuration.load()
+    window.api_test_bridge.start(configuration, "current-form-key")
+    assert window.api_test_bridge.current is not None
+    window.api_test_bridge.current.future.result(timeout=5)
+    if signal_spy.count() == 0:
+        signal_spy.wait(5_000)
+    app.processEvents()
+
+    assert received == [result]
+    assert captured == [(configuration, "current-form-key")]
+    window.close()
+    app.processEvents()
+
+
+def test_connection_check_does_not_run_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = application()
+    backend = MockStudioBackend()
+    api_configuration = mock_api_configuration(tmp_path, None)
+    result = ConnectivityResult(
+        success=True,
+        message="verified",
+        available_models=["deepseek-v4-flash", "deepseek-v4-pro"],
+        missing_models=[],
+        actual_model="deepseek-v4-flash",
+    )
+    captured: list[tuple[object, str | None]] = []
+
+    def mock_test(configuration: object, api_key: str | None) -> ConnectivityResult:
+        captured.append((configuration, api_key))
+        return result
+
+    monkeypatch.setattr(api_configuration, "test_connection", mock_test)
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: QMessageBox.StandardButton.Ok)
+    window = MainWindow(
+        tmp_path / "projects",
+        tmp_path / "exports",
+        backend=backend,
+        api_configuration=api_configuration,
+    )
+    window.api_base_url_edit.setText("https://unsaved.example.test")
+    window.writer_model_edit.setText("unsaved-writer")
+    window.api_key_edit.setText("unsaved-test-key")
+
+    window.test_api_connection()
+    assert window.api_test_bridge.current is not None
+    window.api_test_bridge.current.future.result(timeout=5)
+    app.processEvents()
+
+    assert backend.generated == []
+    assert backend.pipeline_calls == 0
+    assert api_configuration.has_saved_api_key() is False
+    assert len(captured) == 1
+    tested_configuration, tested_key = captured[0]
+    assert tested_configuration.base_url == "https://unsaved.example.test"
+    assert tested_configuration.models.writer == "unsaved-writer"
+    assert tested_key == "unsaved-test-key"
+    window.close()
+    app.processEvents()
+
+
+def test_connection_failure_never_writes_key_to_gui_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = application()
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: QMessageBox.StandardButton.Ok)
+    window = MainWindow(
+        tmp_path / "projects",
+        tmp_path / "exports",
+        backend=MockStudioBackend(),
+        api_configuration=mock_api_configuration(tmp_path, None),
+    )
+    secret = "arbitrary-test-secret"
+    window.api_key_edit.setText(secret)
+
+    window._on_api_test_failed(f"Authorization: Bearer {secret}; api_key={secret}")
+
+    assert secret not in window.log_output.toPlainText()
+    assert secret not in window.api_connection_status.text()
+    window.close()
+    app.processEvents()
+
+
+def test_creation_without_any_key_stops_before_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = application()
+    backend = MockStudioBackend()
+    api_configuration = mock_api_configuration(tmp_path, None)
+    window = MainWindow(
+        tmp_path / "projects",
+        tmp_path / "exports",
+        backend=backend,
+        api_configuration=api_configuration,
+    )
+    _, paths = window.repository.create("雨夜时钟", "旧车站时钟停在午夜。")
+    window.current_project_path = paths.root
+    messages: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, message: messages.append(message))
+
+    window.start_creation()
+
+    assert backend.generated == []
+    assert backend.pipeline_calls == 0
+    assert list((paths.root / "tasks").iterdir()) == []
+    assert messages and "设置 → 模型与 API" in messages[0]
+    window.close()
+    app.processEvents()
+
+
+def test_approve_then_generate_next_requires_successful_human_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = application()
+    window = MainWindow(
+        tmp_path / "projects",
+        tmp_path / "exports",
+        backend=MockStudioBackend(),
+        api_configuration=mock_api_configuration(tmp_path),
+    )
+    started: list[bool] = []
+    monkeypatch.setattr(window, "start_creation", lambda: started.append(True))
+    monkeypatch.setattr(window, "_approve_current_chapter", lambda: False)
+
+    window.approve_and_start_next_chapter()
+    assert started == []
+
+    monkeypatch.setattr(window, "_approve_current_chapter", lambda: True)
+    window.approve_and_start_next_chapter()
+    assert started == [True]
+    window.close()
+    app.processEvents()
+
+
+def test_default_studio_root_honors_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEEPSEEK_WRITER_STUDIO_HOME", str(tmp_path))
+
+    assert default_studio_root() == tmp_path.resolve()
