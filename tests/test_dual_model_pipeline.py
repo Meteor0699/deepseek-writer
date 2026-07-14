@@ -127,10 +127,13 @@ def test_structural_failure_skips_pro_evaluator(tmp_path: Path) -> None:
 def test_invalid_critique_schema_stops_pipeline(tmp_path: Path) -> None:
     config = load_pipeline_config(write_config(tmp_path, dual_config()))
 
-    report = run_pipeline(config, operations=MockPipelineOperations([90], invalid_critique=True).operations())
+    with pytest.raises(PipelineError, match="Critique output failed strict schema validation"):
+        run_pipeline(config, operations=MockPipelineOperations([90], invalid_critique=True).operations())
 
-    assert report.status == "needs_human_review"
-    assert report.approval_status == "needs_human_review"
+    report_text = (config.output_dir / "pipeline-report.json").read_text(encoding="utf-8")
+    assert '"status": "failed"' in report_text
+    assert '"stage": "rewrite-attempt-1"' in report_text
+    assert '"status": "skipped"' in report_text
 
 
 def test_evaluator_and_deep_review_use_independent_prefixes(tmp_path: Path) -> None:

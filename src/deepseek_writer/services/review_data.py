@@ -33,6 +33,15 @@ def load_review_snapshot(report_path: Path) -> ReviewSnapshot:
         raise ReviewDataError("Pipeline report is missing or invalid") from exc
     polished = sorted(report_path.parent.glob("04-polish-attempt-*.md"))
     if not polished:
+        failed = next((stage for stage in report.stages if stage.status == "failed" and stage.error_message), None)
+        if failed is not None:
+            skipped = [
+                f"{stage.stage} skipped: {stage.skip_reason}"
+                for stage in report.stages
+                if stage.status == "skipped" and stage.skip_reason
+            ]
+            details = [f"{failed.stage} failed: {failed.error_message}", *skipped]
+            raise ReviewDataError("; ".join(details))
         raise ReviewDataError("No polished chapter candidate exists")
     try:
         text = polished[-1].read_text(encoding="utf-8")

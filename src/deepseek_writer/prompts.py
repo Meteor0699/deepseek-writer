@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from .review import CritiqueResult
 from .review_context import ReviewContext
 from .schemas import ChapterState
 
@@ -95,8 +96,13 @@ def build_stable_system_prefix(
     role_contract = {
         "writer": "Return only the requested writing artifact.",
         "critic": (
-            "Return strict JSON with summary, strengths, issues, rewrite_priorities, and confidence. "
-            "Each issue requires id, severity, category, evidence, reason, and suggestion."
+            "Return only one strict CritiqueResult JSON object matching this schema: "
+            + json.dumps(
+                CritiqueResult.model_json_schema(),
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
         ),
         "evaluator": "Return only the evaluator JSON contract; include evidence and no hidden reasoning.",
         "deep_review": "Return only the evaluator JSON contract from an independent reassessment.",

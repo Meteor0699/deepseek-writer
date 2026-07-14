@@ -166,8 +166,22 @@ def _select_chapter_run(project_path: Path, chapter_id: str) -> tuple[Path, Path
     terminal = False
     if report_path.is_file():
         try:
-            status = json.loads(report_path.read_text(encoding="utf-8")).get("status")
-            terminal = status in {"success", "quality_gate_failed", "needs_human_review"}
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            status = report.get("status")
+            terminal = status in {"success", "quality_gate_failed"}
+            if status == "needs_human_review":
+                stages = report.get("stages")
+                stage_rows = stages if isinstance(stages, list) else []
+                has_polished_candidate = any(
+                    isinstance(stage, dict)
+                    and str(stage.get("stage", "")).startswith("polish-attempt-")
+                    and stage.get("status") in {"success", "reused"}
+                    for stage in stage_rows
+                )
+                has_failed_stage = any(
+                    isinstance(stage, dict) and stage.get("status") == "failed" for stage in stage_rows
+                )
+                terminal = has_polished_candidate or not has_failed_stage
         except (OSError, UnicodeError, json.JSONDecodeError, AttributeError):
             terminal = False
     if not terminal:

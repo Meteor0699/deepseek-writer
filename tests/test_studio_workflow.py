@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from deepseek_writer.services.controller import StudioTaskController
 from deepseek_writer.services.api_configuration import ApiConfiguration, ApiModelConfiguration
 from deepseek_writer.services.review_data import load_review_snapshot
-from deepseek_writer.services.workflow import CreationWorkflow
+from deepseek_writer.services.workflow import CreationWorkflow, _select_chapter_run
 from deepseek_writer.state import load_chapter_state
 
 from studio_helpers import MockStudioBackend, create_studio_project, mock_api_configuration
@@ -78,6 +79,29 @@ def test_workflow_reuses_completed_planning_artifacts_for_recovery(tmp_path: Pat
     assert second.chapter_id == "chapter-001"
     assert (project_path / "chapters" / "chapter-001-work-2" / "pipeline-report.json").is_file()
     controller.shutdown()
+
+
+def test_workflow_reuses_legacy_review_failure_run_without_polished_candidate(tmp_path: Path) -> None:
+    project_path = tmp_path / "project"
+    output_dir = project_path / "chapters" / "chapter-001-work"
+    output_dir.mkdir(parents=True)
+    (output_dir / "pipeline-report.json").write_text(
+        json.dumps(
+            {
+                "status": "needs_human_review",
+                "stages": [
+                    {"stage": "draft", "status": "success"},
+                    {"stage": "critique", "status": "failed"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    selected_output, selected_config = _select_chapter_run(project_path, "chapter-001")
+
+    assert selected_output == output_dir
+    assert selected_config == project_path / "tasks" / "chapter-001-pipeline.yaml"
 
 
 def test_workflow_uses_global_api_model_configuration_without_persisting_key(tmp_path: Path) -> None:

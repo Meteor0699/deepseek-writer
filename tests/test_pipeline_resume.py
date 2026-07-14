@@ -78,6 +78,26 @@ def test_resume_rejects_completed_pipeline(tmp_path: Path) -> None:
     assert resumed.calls == []
 
 
+def test_resume_recovers_legacy_review_failure_without_polished_candidate(tmp_path: Path) -> None:
+    config = load_pipeline_config(write_config(tmp_path))
+    with pytest.raises(PipelineError):
+        run_pipeline(config, operations=MockPipelineOperations([90], invalid_critique=True).operations())
+    checkpoint_path = config.output_dir / "checkpoint.json"
+    checkpoint = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+    checkpoint["status"] = "needs_human_review"
+    checkpoint_path.write_text(json.dumps(checkpoint), encoding="utf-8")
+    (config.output_dir / "02-critique.json").write_text("legacy invalid critique", encoding="utf-8")
+    resumed = MockPipelineOperations([90])
+
+    report = run_pipeline(config, resume=True, operations=resumed.operations())
+
+    assert report.status == "success"
+    assert report.stages[0].stage == "draft"
+    assert report.stages[0].status == "reused"
+    assert resumed.calls[0] == "critique"
+    assert "fiction-draft" not in resumed.calls
+
+
 def test_resume_rejects_quality_gate_exhausted_pipeline(tmp_path: Path) -> None:
     data = base_config()
     data["quality_gate_mode"] = "score"

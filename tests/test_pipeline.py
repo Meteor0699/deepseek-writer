@@ -8,6 +8,7 @@ from typer.testing import CliRunner
 
 from deepseek_writer import cli
 from deepseek_writer.pipeline import PipelineError, load_pipeline_config, run_pipeline
+from deepseek_writer.services.review_data import ReviewDataError, load_review_snapshot
 
 from pipeline_helpers import MockPipelineOperations, base_config, write_config
 
@@ -40,6 +41,32 @@ def test_pipeline_local_passes_once_in_fixed_order_and_writes_stable_outputs(tmp
     assert (config.output_dir / "proposed-state.json").is_file()
     assert (config.output_dir / "pipeline-report.json").is_file()
     assert (config.output_dir / "checkpoint.json").is_file()
+
+
+def test_pipeline_logs_complete_state_transition_and_creates_polished_candidate(tmp_path: Path) -> None:
+    config = load_pipeline_config(write_config(tmp_path))
+    mock = MockPipelineOperations([90])
+    progress: list[str] = []
+
+    report = run_pipeline(config, operations=mock.operations(), progress=progress.append)
+
+    assert report.status == "success"
+    expected = [
+        "[pipeline] START",
+        "[pipeline] draft: started",
+        "[pipeline] draft: success",
+        "[pipeline] critique: started",
+        "[pipeline] critique: success",
+        "[pipeline] rewrite-attempt-1: started",
+        "[pipeline] rewrite-attempt-1: success",
+        "[pipeline] polish-attempt-1: started",
+        "[pipeline] polish-attempt-1: success",
+        "[pipeline] eval-attempt-1: started",
+        "[pipeline] eval-attempt-1: success",
+    ]
+    positions = [progress.index(message) for message in expected]
+    assert positions == sorted(positions)
+    assert (config.output_dir / "04-polish-attempt-1.md").is_file()
 
 
 def test_pipeline_model_eval_uses_explicit_model_without_switching(tmp_path: Path) -> None:
@@ -132,17 +159,59 @@ def test_pipeline_stage_failure_writes_safe_report_and_checkpoint(tmp_path: Path
     assert "Traceback" not in report_text + checkpoint_text
 
 
-@pytest.mark.parametrize("fail_stage", ["critique", "eval"])
-def test_review_stage_failure_stops_for_human_review(tmp_path: Path, fail_stage: str) -> None:
+def test_evaluation_failure_stops_for_human_review(tmp_path: Path) -> None:
     config = load_pipeline_config(write_config(tmp_path))
 
-    report = run_pipeline(config, operations=MockPipelineOperations([90], fail_stage=fail_stage).operations())
+    report = run_pipeline(config, operations=MockPipelineOperations([90], fail_stage="eval").operations())
 
     assert report.status == "needs_human_review"
     assert report.approval_status == "needs_human_review"
     report_text = (config.output_dir / "pipeline-report.json").read_text(encoding="utf-8")
     assert "sk-test-secret-key" not in report_text
     assert "Traceback" not in report_text
+
+
+def test_critique_failure_records_reason_and_skips_downstream_stages(tmp_path: Path) -> None:
+    config = load_pipeline_config(write_config(tmp_path))
+    mock = MockPipelineOperations([90], invalid_critique=True)
+    progress: list[str] = []
+
+    with pytest.raises(PipelineError, match="Critique output failed strict schema validation"):
+        run_pipeline(config, operations=mock.operations(), progress=progress.append)
+
+    saved = json.loads((config.output_dir / "pipeline-report.json").read_text(encoding="utf-8"))
+    stages = {stage["stage"]: stage for stage in saved["stages"]}
+    assert saved["status"] == "failed"
+    assert stages["draft"]["status"] == "success"
+    assert stages["critique"]["status"] == "failed"
+    assert stages["critique"]["error_message"] == "Critique output failed strict schema validation"
+    assert stages["rewrite-attempt-1"]["status"] == "skipped"
+    assert stages["polish-attempt-1"]["status"] == "skipped"
+    assert stages["eval-attempt-1"]["status"] == "skipped"
+    assert "critique failed" in stages["polish-attempt-1"]["skip_reason"]
+    assert "[pipeline] critique: failed: Critique output failed strict schema validation" in progress
+    assert any("rewrite-attempt-1: skipped" in message for message in progress)
+    assert any("polish-attempt-1: skipped" in message for message in progress)
+    assert mock.calls == ["fiction-draft", "critique"]
+    assert not (config.output_dir / "02-critique.json").exists()
+    assert not (config.output_dir / "04-polish-attempt-1.md").exists()
+    with pytest.raises(ReviewDataError, match="critique failed: Critique output failed strict schema validation"):
+        load_review_snapshot(config.output_dir / "pipeline-report.json")
+
+
+def test_resume_after_critique_failure_reuses_draft_and_completes_pipeline(tmp_path: Path) -> None:
+    config = load_pipeline_config(write_config(tmp_path))
+    with pytest.raises(PipelineError):
+        run_pipeline(config, operations=MockPipelineOperations([90], invalid_critique=True).operations())
+    resumed = MockPipelineOperations([90])
+
+    report = run_pipeline(config, resume=True, operations=resumed.operations())
+
+    assert report.status == "success"
+    assert report.stages[0].stage == "draft"
+    assert report.stages[0].status == "reused"
+    assert resumed.calls == ["critique", "rewrite", "polish", "eval:local:None", "extract-state"]
+    assert (config.output_dir / "04-polish-attempt-1.md").is_file()
 
 
 def test_pipeline_report_contains_paths_not_chapter_body(tmp_path: Path) -> None:
