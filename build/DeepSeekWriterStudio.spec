@@ -1,8 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import os
 from pathlib import Path
 
 project_root = Path(SPEC).resolve().parent.parent
+executable_name = os.environ.get("DEEPSEEK_WRITER_EXE_NAME", "DeepSeekWriterStudio")
 
 analysis = Analysis(
     [str(project_root / "src" / "deepseek_writer" / "studio.py")],
@@ -37,7 +39,7 @@ executable = EXE(
     analysis.binaries,
     analysis.datas,
     [],
-    name="DeepSeekWriterStudio",
+    name=executable_name,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

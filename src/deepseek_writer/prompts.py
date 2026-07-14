@@ -110,7 +110,11 @@ def build_stable_system_prefix(
             "Return only one strict ReviewContext JSON object matching this schema: "
             + json.dumps(ReviewContext.model_json_schema(), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         ),
-        "state_extractor": "Return only one strict ChapterState JSON object and do not infer unsupported facts.",
+        "state_extractor": (
+            "Return only one strict ChapterState JSON object matching this schema: "
+            + json.dumps(ChapterState.model_json_schema(), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            + " Do not infer unsupported facts."
+        ),
     }[role]
     platform_rules = normalize_prompt_text(context.platform_rules) if context.platform_rules else "NONE"
     sections = [

@@ -8,7 +8,13 @@ import yaml
 
 from deepseek_writer.evaluation import load_rubric
 from deepseek_writer.pipeline import PipelineOperations
-from deepseek_writer.schemas import CandidateEvaluation, DimensionScore, EvaluationIssue, EvaluationReport
+from deepseek_writer.schemas import (
+    CandidateEvaluation,
+    DimensionScore,
+    EvaluationIssue,
+    EvaluationReport,
+    EvaluationSuggestion,
+)
 from deepseek_writer.state import parse_chapter_state, write_chapter_state_atomic
 
 
@@ -101,6 +107,7 @@ class MockPipelineOperations:
         invalid_state: bool = False,
         polished_text: str | None = None,
         issues: list[EvaluationIssue] | None = None,
+        suggestions: list[EvaluationSuggestion] | None = None,
         warnings: list[str] | None = None,
         low_confidence: bool = False,
         usages: list[dict[str, int]] | None = None,
@@ -113,6 +120,7 @@ class MockPipelineOperations:
         self.invalid_state = invalid_state
         self.polished_text = polished_text
         self.issues = issues or []
+        self.suggestions = suggestions or []
         self.warnings = warnings or ["mock evaluation"]
         self.low_confidence = low_confidence
         self.calls: list[str] = []
@@ -207,7 +215,7 @@ class MockPipelineOperations:
                     strengths=[],
                     weaknesses=[],
                     issues=self.issues,
-                    suggestions=[],
+                    suggestions=self.suggestions,
                 )
             ],
             ranking=[["chapter-001"]],

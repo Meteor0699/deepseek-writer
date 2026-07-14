@@ -1,8 +1,24 @@
 {
   "world_settings": ["故事发生在一座沿海小城"],
   "character_profiles": {
-    "林夏": "谨慎的档案员",
-    "周明": "谨慎的调查搭档"
+    "林夏": {
+      "identity": "档案员",
+      "personality": ["谨慎"],
+      "motivation": "查明车站异常",
+      "knowledge": ["时钟停在十二点"],
+      "relationships": {"周明": "调查搭档"},
+      "current_state": {"location": "旧车站"},
+      "items": ["档案袋"]
+    },
+    "周明": {
+      "identity": "调查员",
+      "personality": ["谨慎"],
+      "motivation": "协助调查",
+      "knowledge": [],
+      "relationships": {"林夏": "调查搭档"},
+      "current_state": {"location": "旧车站"},
+      "items": []
+    }
   },
   "character_relationships": ["林夏与周明是调查搭档"],
   "events": ["车站时钟在雨夜停止"],

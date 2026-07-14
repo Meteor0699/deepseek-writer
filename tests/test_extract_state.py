@@ -34,6 +34,26 @@ def valid_state_json() -> str:
     )
 
 
+def structured_state_json() -> str:
+    data = json.loads(valid_state_json())
+    data["character_profiles"] = {
+        "沈砚": {
+            "identity": "城市数据修复员",
+            "personality": ["谨慎"],
+            "motivation": "查清死亡证明异常",
+            "knowledge": ["档案元数据损坏"],
+            "relationships": {"林若华": "母亲"},
+            "current_state": {"location": "城市档案馆", "condition": "疲惫"},
+            "items": ["死亡证明"],
+        }
+    }
+    data["character_relationships"] = []
+    data["character_goals"] = {"沈砚": "查清异常"}
+    data["character_known_information"] = {"沈砚": ["档案存在损坏"]}
+    data["character_unknown_information"] = {"沈砚": ["签名来源"]}
+    return json.dumps(data, ensure_ascii=False)
+
+
 def generation(raw: str) -> cli.GenerationResult:
     return cli.GenerationResult(
         raw,
@@ -63,6 +83,22 @@ def test_extract_state_validates_then_atomically_writes(
     assert result.exit_code == 0
     assert load_chapter_state(output).locations == ["旧车站"]
     assert not output.with_suffix(".json.metadata.json").exists()
+
+
+def test_extract_state_accepts_complex_model_character_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, schema = source_files(tmp_path)
+    output = tmp_path / "state.json"
+    monkeypatch.setattr(cli, "request_generation", lambda *args, **kwargs: generation(structured_state_json()))
+
+    result = CliRunner().invoke(cli.app, ["extract-state", str(source), str(schema), str(output)])
+
+    assert result.exit_code == 0
+    profile = load_chapter_state(output).character_profiles["沈砚"]
+    assert profile.identity == "城市数据修复员"
+    assert profile.current_state == {"location": "城市档案馆", "condition": "疲惫"}
+    assert profile.items == ["死亡证明"]
 
 
 @pytest.mark.parametrize("existing", [False, True])

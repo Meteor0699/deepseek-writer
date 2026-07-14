@@ -8,6 +8,7 @@ import pytest
 
 from deepseek_writer import client as client_module
 from deepseek_writer.client import ModelUnavailableError
+from deepseek_writer.config import Settings, use_runtime_settings
 from deepseek_writer.evaluation import EvaluationError, evaluate_model
 from deepseek_writer.schemas import EvaluationCandidate, EvaluationRubric
 
@@ -62,9 +63,11 @@ def valid_response() -> dict[str, object]:
 class FakeDeepSeekClient:
     response_text = json.dumps(valid_response())
     calls: list[tuple[object, ...]] = []
+    settings_calls: list[Settings] = []
 
-    def __init__(self, settings: object):
+    def __init__(self, settings: Settings):
         self.settings = settings
+        self.settings_calls.append(settings)
 
     def generate(self, *args: object) -> tuple[str, object]:
         self.calls.append(args)
@@ -74,6 +77,7 @@ class FakeDeepSeekClient:
 def install_fake(monkeypatch: pytest.MonkeyPatch, response: object) -> None:
     FakeDeepSeekClient.response_text = response if isinstance(response, str) else json.dumps(response)
     FakeDeepSeekClient.calls = []
+    FakeDeepSeekClient.settings_calls = []
     monkeypatch.setattr("deepseek_writer.evaluation.DeepSeekClient", FakeDeepSeekClient)
 
 
@@ -86,6 +90,33 @@ def test_model_evaluation_validates_json_and_recomputes_totals_and_ranking(monke
     assert report.candidates[1].weighted_total == 60
     assert report.ranking == [["candidate-a"], ["candidate-b"]]
     assert FakeDeepSeekClient.calls[0][1:] == ("thinking", 4096, None, None, "json")
+
+
+def test_model_evaluation_request_includes_complete_response_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_fake(monkeypatch, valid_response())
+
+    evaluate_model(make_candidates(), make_rubric(), "deepseek-v4-flash")
+
+    messages = FakeDeepSeekClient.calls[0][0]
+    assert isinstance(messages, list)
+    request = json.loads(messages[1]["content"])
+    schema = request["response_contract"]["json_schema"]
+    assert set(schema["properties"]) == {"candidates", "ranking", "review_context_validation"}
+    assert "ModelCandidateEvaluation" in schema["$defs"]
+
+
+def test_model_evaluation_preserves_configured_api_when_selecting_evaluator(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_fake(monkeypatch, valid_response())
+    runtime = Settings("provided-key", "https://provided-api.example.test", "writer-model")
+
+    with use_runtime_settings(runtime):
+        evaluate_model(make_candidates(), make_rubric(), "evaluator-model")
+
+    assert FakeDeepSeekClient.settings_calls == [
+        Settings("provided-key", "https://provided-api.example.test", "evaluator-model")
+    ]
 
 
 def test_model_tie_is_computed_locally_and_preserves_input_order(monkeypatch: pytest.MonkeyPatch) -> None:

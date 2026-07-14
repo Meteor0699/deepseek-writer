@@ -1,3 +1,8 @@
+param(
+    [ValidatePattern('^[A-Za-z0-9._-]+$')]
+    [string]$Name = "DeepSeekWriterStudio"
+)
+
 $ErrorActionPreference = "Stop"
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
@@ -7,11 +12,25 @@ if (-not (Test-Path -LiteralPath $Python)) {
     throw "Project virtual environment is missing: $Python"
 }
 
-& $Python -m PyInstaller `
-    --clean `
-    --noconfirm `
-    --distpath (Join-Path $ProjectRoot "build\dist") `
-    --workpath (Join-Path $ProjectRoot "build\work") `
-    (Join-Path $ProjectRoot "build\DeepSeekWriterStudio.spec")
+$PreviousExecutableName = $env:DEEPSEEK_WRITER_EXE_NAME
+try {
+    $env:DEEPSEEK_WRITER_EXE_NAME = $Name
+    & $Python -m PyInstaller `
+        --clean `
+        --noconfirm `
+        --distpath (Join-Path $ProjectRoot "build\dist") `
+        --workpath (Join-Path $ProjectRoot "build\work") `
+        (Join-Path $ProjectRoot "build\DeepSeekWriterStudio.spec")
+    if ($LASTEXITCODE -ne 0) {
+        throw "PyInstaller failed with exit code $LASTEXITCODE."
+    }
+}
+finally {
+    $env:DEEPSEEK_WRITER_EXE_NAME = $PreviousExecutableName
+}
 
-Write-Host "Built: $(Join-Path $ProjectRoot 'build\dist\DeepSeekWriterStudio.exe')"
+$Output = Join-Path $ProjectRoot "build\dist\$Name.exe"
+if (-not (Test-Path -LiteralPath $Output)) {
+    throw "PyInstaller did not create the expected executable: $Output"
+}
+Write-Host "Built: $Output"

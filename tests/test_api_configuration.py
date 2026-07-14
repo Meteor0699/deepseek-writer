@@ -14,6 +14,7 @@ from deepseek_writer.client import (
     RequestTimeoutError,
 )
 from deepseek_writer.config import Settings, use_runtime_settings
+from deepseek_writer.cli import request_generation
 from deepseek_writer.pipeline import PipelineReport
 from deepseek_writer.services.api_configuration import (
     ApiConfiguration,
@@ -120,6 +121,38 @@ def test_desktop_backend_injects_credential_only_for_core_call(
 
     assert captured == [Settings("credential-key", "https://gateway.example.test", "writer-model")]
     assert Settings.from_env().api_key is None
+
+
+def test_stage_model_override_preserves_configured_api_endpoint_and_credential(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: list[Settings] = []
+
+    class FakeClient:
+        def __init__(self, settings: Settings) -> None:
+            captured.append(settings)
+
+        def generate(self, *args: object) -> tuple[str, object]:
+            return "mock output", object()
+
+    monkeypatch.setattr("deepseek_writer.cli.DeepSeekClient", FakeClient)
+    runtime = Settings("provided-key", "https://provided-api.example.test", "writer-model")
+
+    with use_runtime_settings(runtime):
+        result = request_generation(
+            "system",
+            "prompt",
+            "non-thinking",
+            128,
+            0.7,
+            0.9,
+            "critic-model",
+            False,
+        )
+
+    assert result.text == "mock output"
+    assert captured == [Settings("provided-key", "https://provided-api.example.test", "critic-model")]
+    assert Settings.from_env() != runtime
 
 
 def test_desktop_pipeline_uses_credential_context_without_writing_environment(

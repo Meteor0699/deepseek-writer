@@ -273,6 +273,15 @@ def resolved_quality_gate_mode(config: PipelineConfig) -> Literal["score", "stru
     return config.quality_gate_mode
 
 
+def _has_actionable_evaluation_feedback(report: EvaluationReport | None) -> bool:
+    if report is None or report.evaluation_mode != "model":
+        return False
+    return any(
+        candidate.issues or candidate.suggestions or candidate.weaknesses
+        for candidate in report.candidates
+    )
+
+
 def model_role(config: PipelineConfig, role: str) -> ModelRoleConfig:
     if config.models is not None:
         return config.models[role]
@@ -760,11 +769,8 @@ class _PipelineRunner:
         if checkpoint.status in {"success", "quality_gate_failed"}:
             raise PipelineError("Completed pipeline has no resumable stage")
         if checkpoint.status == "needs_human_review":
-            has_polished_candidate = any(
-                stage.startswith("polish-attempt-") for stage in checkpoint.completed_stages
-            )
             has_failed_stage = any(stage.status == "failed" for stage in checkpoint.stages)
-            if has_polished_candidate or not has_failed_stage:
+            if not has_failed_stage:
                 raise PipelineError("Completed pipeline has no resumable stage")
             checkpoint.status = "failed"
         if checkpoint.config_hash != _config_hash(self.config):
@@ -792,9 +798,8 @@ class _PipelineRunner:
             else ["Model evaluation is subjective and requires human review."]
         )
         warnings.extend(self.evaluation_warnings)
-        latest_gate = self.checkpoint.gate_details.get(
-            f"quality-gate-attempt-{self.checkpoint.revision}"
-        )
+        latest_gate_key = f"quality-gate-attempt-{self.checkpoint.revision}"
+        latest_gate = self.checkpoint.gate_details.get(latest_gate_key)
         if latest_gate is not None:
             warnings.extend(latest_gate.warning_reasons)
         usage_records = [
@@ -832,7 +837,7 @@ class _PipelineRunner:
             attempts=self.checkpoint.revision,
             final_score=self.checkpoint.last_score,
             weighted_total=self.checkpoint.last_score,
-            quality_gate_passed=any(self.checkpoint.gate_results.values()),
+            quality_gate_passed=self.checkpoint.gate_results.get(latest_gate_key, False),
             blocking_reasons=latest_gate.blocking_reasons if latest_gate is not None else [],
             prompt_cache_strategy=self.config.prompt_cache_strategy,
             writer_stable_prefix_sha256=(stable_prefix_sha256(self.writer_prefix) if self.writer_prefix else None),
@@ -1548,6 +1553,7 @@ class _PipelineRunner:
         )
         attempts = list(range(1, revision_limit + 1)) if revision_limit else [0]
         gate_passed = False
+        feedback_revision_used = False
         for attempt in attempts:
             if attempt:
                 rewrite = self.output_dir / f"03-rewrite-attempt-{attempt}.md"
@@ -1645,6 +1651,21 @@ class _PipelineRunner:
                 evaluation,
                 attempts_exhausted=attempt == attempts[-1],
             )
+            actionable_feedback = _has_actionable_evaluation_feedback(evaluation)
+            if gate_passed and actionable_feedback and not feedback_revision_used:
+                if attempt < attempts[-1]:
+                    feedback_revision_used = True
+                    gate_passed = False
+                    self.progress(
+                        "[pipeline] model feedback revision: scheduled once after the passing quality gate"
+                    )
+                    continue
+                warning = (
+                    "Model evaluation contains actionable feedback, but the configured rewrite limit leaves no "
+                    "additional revision attempt; human review is required."
+                )
+                self.evaluation_warnings.append(warning)
+                self.progress(f"[pipeline] warning: {warning}")
             if gate_passed:
                 break
 

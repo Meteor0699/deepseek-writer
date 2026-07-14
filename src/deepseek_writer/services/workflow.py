@@ -150,18 +150,19 @@ def _latest_polished(output_dir: Path) -> Path | None:
     return candidates[-1] if candidates else None
 
 
+def _chapter_run_number(path: Path, chapter_id: str) -> int:
+    suffix = path.name.removeprefix(f"{chapter_id}-work")
+    return int(suffix.removeprefix("-")) if suffix else 1
+
+
 def _select_chapter_run(project_path: Path, chapter_id: str) -> tuple[Path, Path]:
     chapters = project_path / "chapters"
     tasks = project_path / "tasks"
     existing = [path for path in chapters.glob(f"{chapter_id}-work*") if path.is_dir()]
 
-    def run_number(path: Path) -> int:
-        suffix = path.name.removeprefix(f"{chapter_id}-work")
-        return int(suffix.removeprefix("-")) if suffix else 1
-
     if not existing:
         return chapters / f"{chapter_id}-work", tasks / f"{chapter_id}-pipeline.yaml"
-    latest = max(existing, key=run_number)
+    latest = max(existing, key=lambda path: _chapter_run_number(path, chapter_id))
     report_path = latest / "pipeline-report.json"
     terminal = False
     if report_path.is_file():
@@ -172,23 +173,17 @@ def _select_chapter_run(project_path: Path, chapter_id: str) -> tuple[Path, Path
             if status == "needs_human_review":
                 stages = report.get("stages")
                 stage_rows = stages if isinstance(stages, list) else []
-                has_polished_candidate = any(
-                    isinstance(stage, dict)
-                    and str(stage.get("stage", "")).startswith("polish-attempt-")
-                    and stage.get("status") in {"success", "reused"}
-                    for stage in stage_rows
-                )
                 has_failed_stage = any(
                     isinstance(stage, dict) and stage.get("status") == "failed" for stage in stage_rows
                 )
-                terminal = has_polished_candidate or not has_failed_stage
+                terminal = not has_failed_stage
         except (OSError, UnicodeError, json.JSONDecodeError, AttributeError):
             terminal = False
     if not terminal:
-        number = run_number(latest)
+        number = _chapter_run_number(latest, chapter_id)
         config_name = f"{chapter_id}-pipeline.yaml" if number == 1 else f"{chapter_id}-pipeline-{number}.yaml"
         return latest, tasks / config_name
-    number = run_number(latest) + 1
+    number = _chapter_run_number(latest, chapter_id) + 1
     return chapters / f"{chapter_id}-work-{number}", tasks / f"{chapter_id}-pipeline-{number}.yaml"
 
 
@@ -202,6 +197,37 @@ class CreationWorkflow:
         self.repository = repository
         self.api_configuration = api_configuration
         self.backend = backend or DeepSeekWorkflowBackend(api_configuration)
+
+    def recover_review_result(self, project_path: Path) -> WorkflowResult | None:
+        """Recover the latest review candidate after a UI refresh or restart."""
+        project = self.repository.load(project_path)
+        if project.status != "review":
+            return None
+        chapter_id = f"chapter-{project.current_chapter + 1:03d}"
+        run_directories = sorted(
+            (path for path in (project_path / "chapters").glob(f"{chapter_id}-work*") if path.is_dir()),
+            key=lambda path: _chapter_run_number(path, chapter_id),
+            reverse=True,
+        )
+        for output_dir in run_directories:
+            report_path = output_dir / "pipeline-report.json"
+            try:
+                report = PipelineReport.model_validate_json(report_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, ValueError):
+                continue
+            candidate = _latest_polished(output_dir)
+            proposed_state = output_dir / "proposed-state.json"
+            if report.status not in {"success", "needs_human_review"} or candidate is None:
+                continue
+            return WorkflowResult(
+                project_path=project_path,
+                chapter_id=chapter_id,
+                pipeline_status=report.status,
+                report_path=report_path,
+                candidate_path=candidate,
+                proposed_state_path=proposed_state if proposed_state.is_file() else None,
+            )
+        return None
 
     def _checkpoint(self, project_path: Path, stage: str, status: str) -> None:
         self.repository.write_task_checkpoint(
@@ -378,7 +404,18 @@ class CreationWorkflow:
 
     def approve_chapter(self, project_path: Path, result: WorkflowResult) -> Path:
         if result.pipeline_status != "success" or result.candidate_path is None:
-            raise WorkflowError("Only a successful reviewed candidate can be approved")
+            detail = ""
+            try:
+                report = PipelineReport.model_validate_json(result.report_path.read_text(encoding="utf-8"))
+                failed = next((stage for stage in reversed(report.stages) if stage.status == "failed"), None)
+                if failed is not None and failed.error_message:
+                    detail = f" {failed.stage} failed: {failed.error_message}."
+            except (OSError, UnicodeError, ValueError):
+                pass
+            raise WorkflowError(
+                "The chapter cannot be approved until the pipeline succeeds."
+                f"{detail} Use '重新修改' to retry the failed stage."
+            )
         if result.proposed_state_path is None:
             raise WorkflowError("Approved chapter has no validated proposed state")
         project = self.repository.load(project_path)

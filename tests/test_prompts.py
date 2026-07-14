@@ -95,6 +95,21 @@ def test_critic_prefix_contains_complete_critique_result_schema() -> None:
     assert '"suggestion"' in critic.system_message
 
 
+def test_state_extractor_prefix_contains_structured_character_profile_schema() -> None:
+    extractor = build_stage_prompt(
+        context(),
+        stage="extract-state",
+        stage_payload=payload("chapter"),
+        role="state_extractor",
+    )
+
+    assert "CharacterProfile" in extractor.system_message
+    assert '"personality"' in extractor.system_message
+    assert '"relationships"' in extractor.system_message
+    assert '"current_state"' in extractor.system_message
+    assert '"items"' in extractor.system_message
+
+
 def test_all_dynamic_sections_are_present_in_fixed_order() -> None:
     prompt = build_stage_prompt(context(), stage="rewrite", stage_payload=payload("body")).user_message
     headings = ["[STAGE]", "[CHAPTER_BRIEF]", "[STAGE_INPUT]", "[CRITIQUE_INPUT]", "[RUBRIC]", "[OUTPUT_CONTRACT]"]

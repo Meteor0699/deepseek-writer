@@ -9,7 +9,7 @@ from typing import NoReturn
 from pydantic import ValidationError
 
 from .client import DeepSeekWriterError
-from .schemas import ChapterState
+from .schemas import ChapterState, CharacterProfile
 
 
 class StateValidationError(DeepSeekWriterError):
@@ -62,6 +62,34 @@ def _validate_mapping(mapping: dict[str, str], field: str) -> None:
         raise StateValidationError(f"State consistency validation failed: {field} contains duplicate identifiers.")
 
 
+def _validate_character_profiles(mapping: dict[str, CharacterProfile]) -> None:
+    keys = [_normalized(key) for key in mapping]
+    if any(not key for key in keys):
+        raise StateValidationError(
+            "State consistency validation failed: character_profiles contains a blank character name."
+        )
+    if len(keys) != len(set(keys)):
+        raise StateValidationError(
+            "State consistency validation failed: character_profiles contains duplicate identifiers."
+        )
+    for profile in mapping.values():
+        for field, value in (("identity", profile.identity), ("motivation", profile.motivation)):
+            if value is not None and not _normalized(value):
+                raise StateValidationError(
+                    f"State consistency validation failed: character_profiles.{field} contains a blank value."
+                )
+        for field, values in (
+            ("personality", profile.personality),
+            ("knowledge", profile.knowledge),
+            ("items", profile.items),
+        ):
+            qualified_field = f"character_profiles.{field}"
+            _require_nonblank(values, qualified_field)
+            _require_unique(values, qualified_field)
+        _validate_mapping(profile.relationships, "character_profiles.relationships")
+        _validate_mapping(profile.current_state, "character_profiles.current_state")
+
+
 def _validate_knowledge(mapping: dict[str, list[str]], field: str, characters: set[str]) -> None:
     keys = {_normalized(key) for key in mapping}
     if "" in keys:
@@ -93,7 +121,7 @@ def validate_chapter_state_consistency(state: ChapterState) -> ChapterState:
     for field in ("locations", "events", "timeline", "next_chapter_beats"):
         _require_unique(list_fields[field], field)
 
-    _validate_mapping(state.character_profiles, "character_profiles")
+    _validate_character_profiles(state.character_profiles)
     _validate_mapping(state.character_goals, "character_goals")
     characters = {_normalized(name) for name in state.character_profiles}
 

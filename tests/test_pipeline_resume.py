@@ -98,6 +98,20 @@ def test_resume_recovers_legacy_review_failure_without_polished_candidate(tmp_pa
     assert "fiction-draft" not in resumed.calls
 
 
+def test_resume_after_evaluation_failure_reuses_polished_candidate(tmp_path: Path) -> None:
+    config = load_pipeline_config(write_config(tmp_path))
+    first = MockPipelineOperations([90], fail_stage="eval")
+    report = run_pipeline(config, operations=first.operations())
+    assert report.status == "needs_human_review"
+    resumed = MockPipelineOperations([90])
+
+    completed = run_pipeline(config, resume=True, operations=resumed.operations())
+
+    assert completed.status == "success"
+    assert resumed.calls == ["eval:local:None", "extract-state"]
+    assert any(stage.stage == "polish-attempt-1" and stage.status == "reused" for stage in completed.stages)
+
+
 def test_resume_rejects_quality_gate_exhausted_pipeline(tmp_path: Path) -> None:
     data = base_config()
     data["quality_gate_mode"] = "score"

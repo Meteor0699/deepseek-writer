@@ -38,10 +38,52 @@ def encode(data: object) -> str:
     return json.dumps(data, ensure_ascii=False)
 
 
-def test_parse_chapter_state_accepts_strict_utf8_json() -> None:
+def test_parse_chapter_state_upgrades_legacy_string_profiles() -> None:
     state = parse_chapter_state(encode(valid_state_data()))
 
-    assert state.character_profiles["林夏"] == "档案员"
+    profile = state.character_profiles["林夏"]
+    assert profile.identity == "档案员"
+    assert profile.personality == []
+    assert profile.current_state == {}
+
+
+def test_parse_chapter_state_accepts_structured_character_profiles() -> None:
+    data = valid_state_data()
+    data["character_profiles"] = {
+        "沈砚": {
+            "identity": "城市数据修复员",
+            "personality": ["谨慎", "固执"],
+            "motivation": "查清档案异常",
+            "knowledge": ["死亡证明的元数据损坏"],
+            "relationships": {"林若华": "母亲"},
+            "current_state": {"location": "城市档案馆", "condition": "疲惫"},
+            "items": ["死亡证明"],
+        }
+    }
+    data["character_relationships"] = []
+    data["character_goals"] = {"沈砚": "查清异常"}
+    data["character_known_information"] = {"沈砚": ["档案存在损坏"]}
+    data["character_unknown_information"] = {"沈砚": ["签名来源"]}
+
+    state = parse_chapter_state(encode(data))
+
+    profile = state.character_profiles["沈砚"]
+    assert profile.identity == "城市数据修复员"
+    assert profile.personality == ["谨慎", "固执"]
+    assert profile.relationships == {"林若华": "母亲"}
+    assert profile.current_state["location"] == "城市档案馆"
+    assert profile.items == ["死亡证明"]
+
+
+def test_structured_character_profile_schema_error_has_precise_location() -> None:
+    data = valid_state_data()
+    data["character_profiles"] = {"沈砚": {"personality": "谨慎"}}
+
+    with pytest.raises(
+        StateValidationError,
+        match=r"ChapterState Schema validation failed at character_profiles\.沈砚\.personality",
+    ):
+        parse_chapter_state(encode(data))
 
 
 @pytest.mark.parametrize(
