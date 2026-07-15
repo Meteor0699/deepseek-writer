@@ -37,7 +37,18 @@ class MockStudioBackend:
         self.generated_models.append(model)
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(
-            json.dumps({"title": "mock outline", "chapters": ["chapter-001"]}, ensure_ascii=False)
+            json.dumps(
+                {
+                    "title": "mock outline",
+                    "volumes": [
+                        {
+                            "name": "第一卷",
+                            "chapters": [{"chapter": 1, "title": "雨夜", "beat": "林夏调查旧车站时钟。"}],
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            )
             if json_output
             else f"mock {stage} artifact",
             encoding="utf-8",

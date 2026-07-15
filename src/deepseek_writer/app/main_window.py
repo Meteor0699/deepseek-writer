@@ -154,6 +154,7 @@ class MainWindow(QMainWindow):
         self.cancel_button.clicked.connect(self.bridge.cancel)
         for button in (self.start_button, self.pause_button, self.resume_button, self.cancel_button):
             controls.addWidget(button)
+        self._set_workflow_controls(None)
         layout.addLayout(controls)
         layout.addStretch(1)
         return widget
@@ -170,16 +171,24 @@ class MainWindow(QMainWindow):
         splitter.addWidget(self.review_tree)
         splitter.setSizes([700, 400])
         layout.addWidget(splitter, 1)
+        layout.addWidget(QLabel("人工修改意见"))
+        self.human_feedback_editor = QPlainTextEdit()
+        self.human_feedback_editor.setObjectName("humanRevisionFeedback")
+        self.human_feedback_editor.setPlaceholderText(
+            "请输入希望写作模型执行的具体修改，例如：加强结尾钩子、修正人物动机，并保留第二场对话。"
+        )
+        self.human_feedback_editor.setMaximumHeight(120)
+        layout.addWidget(self.human_feedback_editor)
         controls = QHBoxLayout()
-        revise = QPushButton("重新修改")
-        revise.clicked.connect(self.start_creation)
+        self.revise_button = QPushButton("按人工意见重新修改")
+        self.revise_button.clicked.connect(self.start_revision)
         approve = QPushButton("人工通过")
         approve.clicked.connect(self.approve_current_chapter)
         self.approve_next_button = QPushButton("批准后生成下一章")
         self.approve_next_button.clicked.connect(self.approve_and_start_next_chapter)
         export = QPushButton("导出 Word")
         export.clicked.connect(self.export_current_project)
-        controls.addWidget(revise)
+        controls.addWidget(self.revise_button)
         controls.addWidget(approve)
         controls.addWidget(self.approve_next_button)
         controls.addWidget(export)
@@ -502,6 +511,31 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, "连接失败", safe_message)
 
     def start_creation(self) -> None:
+        self._submit_creation()
+
+    def start_revision(self) -> None:
+        if self.current_project_path is None or self.current_result is None:
+            QMessageBox.information(self, "提示", "当前没有可修改的待审核章节。")
+            return
+        if self.current_result.candidate_path is None or not self.current_result.candidate_path.is_file():
+            QMessageBox.warning(self, "无法修改", "当前待审核章节没有可用的正文候选。")
+            return
+        feedback = self.human_feedback_editor.toPlainText().strip()
+        if not feedback:
+            QMessageBox.information(self, "请输入意见", "请先填写人工修改意见，再开始重新修改。")
+            self.human_feedback_editor.setFocus()
+            return
+        if len(feedback) > 20_000:
+            QMessageBox.warning(self, "意见过长", "人工修改意见不能超过 20000 个字符。")
+            return
+        self._submit_creation(human_feedback=feedback, revision_source=self.current_result.candidate_path)
+
+    def _submit_creation(
+        self,
+        *,
+        human_feedback: str | None = None,
+        revision_source: Path | None = None,
+    ) -> None:
         if self.current_project_path is None:
             QMessageBox.information(self, "提示", "请先创建或选择项目。")
             return
@@ -513,13 +547,28 @@ class MainWindow(QMainWindow):
             self.tabs.setCurrentIndex(3)
             return
         try:
-            task_id = self.bridge.start(self.current_project_path)
+            task_id = self.bridge.start(
+                self.current_project_path,
+                human_feedback=human_feedback,
+                revision_source=revision_source,
+            )
         except RuntimeError as exc:
             QMessageBox.information(self, "任务运行中", str(exc))
             return
         self.progress.setValue(0)
+        self._set_workflow_controls(TaskStatus.RUNNING)
         self.tabs.setCurrentIndex(3)
         self.log(f"[studio] task={task_id} submitted")
+
+    def _set_workflow_controls(self, status: TaskStatus | None) -> None:
+        running = status == TaskStatus.RUNNING
+        paused = status == TaskStatus.PAUSED
+        cancelling = status == TaskStatus.CANCELLING
+        active = running or paused or cancelling
+        self.start_button.setEnabled(not active)
+        self.pause_button.setEnabled(running)
+        self.resume_button.setEnabled(paused)
+        self.cancel_button.setEnabled(running or paused)
 
     def _on_task_event(self, event: object) -> None:
         if not isinstance(event, TaskEvent):
@@ -527,6 +576,10 @@ class MainWindow(QMainWindow):
         if event.progress:
             self.progress.setValue(event.progress)
         self.log(f"[studio] {event.status}: {event.message}")
+        current = self.bridge.current
+        if current is None or event.task_id != current.task_id:
+            return
+        self._set_workflow_controls(event.status)
         if event.status in {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}:
             self.refresh_projects()
 
@@ -539,6 +592,7 @@ class MainWindow(QMainWindow):
         self.refresh_projects()
         self.load_current_project()
         self.load_review(result.report_path)
+        self.human_feedback_editor.clear()
         self.tabs.setCurrentIndex(1)
 
     def _on_workflow_failed(self, message: str) -> None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import Future
 from pathlib import Path
 
 import pytest
@@ -9,7 +10,7 @@ from PySide6.QtTest import QSignalSpy
 from deepseek_writer.app.dialogs import NewProjectDialog
 from deepseek_writer.app.main_window import MainWindow, default_studio_root
 from deepseek_writer.services.api_configuration import ConnectivityResult
-from deepseek_writer.services.controller import StudioTaskController, TaskEvent, TaskStatus
+from deepseek_writer.services.controller import StudioTaskController, TaskEvent, TaskHandle, TaskStatus
 from deepseek_writer.services.workflow import CreationWorkflow
 
 from studio_helpers import MockStudioBackend, create_studio_project, mock_api_configuration
@@ -34,8 +35,57 @@ def test_main_window_imports_and_starts_offscreen(tmp_path: Path) -> None:
     assert window.tabs.tabText(3) == "模型与 API"
     assert window.project_list.count() == 0
     assert window.api_key_edit.echoMode() == QLineEdit.EchoMode.Password
+    assert window.human_feedback_editor.objectName() == "humanRevisionFeedback"
+    assert window.revise_button.text() == "按人工意见重新修改"
 
     window.close()
+    app.processEvents()
+
+
+def test_human_revision_requires_feedback_and_submits_current_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = application()
+    repository, project_path = create_studio_project(tmp_path)
+    backend = MockStudioBackend()
+    workflow = CreationWorkflow(repository, backend)
+    controller = StudioTaskController()
+    result = controller.submit(lambda context: workflow.run(project_path, context)).future.result(timeout=5)
+    window = MainWindow(
+        repository.root,
+        tmp_path / "exports",
+        backend=backend,
+        api_configuration=mock_api_configuration(tmp_path),
+    )
+    window.current_project_path = project_path
+    window.current_result = result
+    messages: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "information",
+        lambda parent, title, message: messages.append((title, message)),
+    )
+    submitted: list[tuple[Path, str | None, object | None]] = []
+    monkeypatch.setattr(
+        window.bridge,
+        "start",
+        lambda path, **kwargs: submitted.append(
+            (Path(path), kwargs.get("human_feedback"), kwargs.get("revision_source"))
+        )
+        or "task-human-revision",
+    )
+
+    window.start_revision()
+    assert messages[-1] == ("请输入意见", "请先填写人工修改意见，再开始重新修改。")
+    assert submitted == []
+
+    window.human_feedback_editor.setPlainText("修正人物动机并保留结尾。")
+    window.start_revision()
+
+    assert submitted == [(project_path, "修正人物动机并保留结尾。", result.candidate_path)]
+    assert "task-human-revision" in window.log_output.toPlainText()
+    window.close()
+    controller.shutdown()
     app.processEvents()
 
 
@@ -159,6 +209,39 @@ def test_window_loads_and_saves_project_model_settings(tmp_path: Path) -> None:
     assert window.api_key_edit.text() == ""
     assert "credential-only-secret" not in window.log_output.toPlainText()
     assert list(tmp_path.rglob("*.sqlite")) == []
+    window.close()
+    app.processEvents()
+
+
+def test_workflow_control_buttons_follow_task_status(tmp_path: Path) -> None:
+    app = application()
+    window = MainWindow(
+        tmp_path / "projects",
+        tmp_path / "exports",
+        backend=MockStudioBackend(),
+        api_configuration=mock_api_configuration(tmp_path),
+    )
+    future: Future[object] = Future()
+    window.bridge.current = TaskHandle("workflow-task", future)
+
+    window._on_task_event(TaskEvent("workflow-task", TaskStatus.RUNNING, "running", 10))
+    assert window.pause_button.isEnabled()
+    assert not window.resume_button.isEnabled()
+    assert window.cancel_button.isEnabled()
+    assert not window.start_button.isEnabled()
+
+    window._on_task_event(TaskEvent("workflow-task", TaskStatus.PAUSED, "paused", 10))
+    assert not window.pause_button.isEnabled()
+    assert window.resume_button.isEnabled()
+    assert window.cancel_button.isEnabled()
+
+    window._on_task_event(TaskEvent("workflow-task", TaskStatus.CANCELLING, "cancelling", 10))
+    assert not window.pause_button.isEnabled()
+    assert not window.resume_button.isEnabled()
+    assert not window.cancel_button.isEnabled()
+
+    window._on_task_event(TaskEvent("workflow-task", TaskStatus.CANCELLED, "cancelled", 10))
+    assert window.start_button.isEnabled()
     window.close()
     app.processEvents()
 
