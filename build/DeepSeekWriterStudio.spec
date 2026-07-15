@@ -1,8 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import os
 from pathlib import Path
 
 project_root = Path(SPEC).resolve().parent.parent
+executable_name = os.environ.get("DEEPSEEK_WRITER_EXE_NAME", "DeepSeekWriterStudio")
 
 analysis = Analysis(
     [str(project_root / "src" / "deepseek_writer" / "studio.py")],
@@ -34,18 +36,27 @@ pyz = PYZ(analysis.pure)
 executable = EXE(
     pyz,
     analysis.scripts,
-    analysis.binaries,
-    analysis.datas,
     [],
-    name="DeepSeekWriterStudio",
+    exclude_binaries=True,
+    name=executable_name,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+)
+
+bundle = COLLECT(
+    executable,
+    analysis.binaries,
+    analysis.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name=executable_name,
 )

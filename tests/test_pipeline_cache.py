@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from deepseek_writer.pipeline import PipelineError, load_pipeline_config, run_pipeline
+from deepseek_writer.prompts import PROMPT_PROTOCOL_VERSION
 
 from pipeline_helpers import MockPipelineOperations, base_config, write_config
 
@@ -56,7 +57,7 @@ def test_dry_run_reports_strategy_protocol_and_hash_without_usage(tmp_path: Path
     report = run_pipeline(config, dry_run=True)
 
     assert report.prompt_cache_strategy == "stable_prefix"
-    assert report.prompt_protocol_version == "1"
+    assert report.prompt_protocol_version == PROMPT_PROTOCOL_VERSION
     assert report.writer_stable_prefix_sha256
     assert report.cache_summary.reported is False
     assert any(item.startswith("writer_stable_prefix_sha256=") for item in report.warnings)

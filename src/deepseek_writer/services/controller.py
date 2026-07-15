@@ -19,6 +19,7 @@ class TaskStatus(StrEnum):
     PENDING = "pending"
     RUNNING = "running"
     PAUSED = "paused"
+    CANCELLING = "cancelling"
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
@@ -50,13 +51,21 @@ class TaskContext:
         self._control = control
         self._emit = emit
 
-    def checkpoint(self, message: str, progress: int) -> None:
+    def _wait_until_runnable(self) -> None:
         with self._control.condition:
             while self._control.paused and not self._control.cancelled:
                 self._control.condition.wait()
             if self._control.cancelled:
                 raise TaskCancelled("Task was cancelled")
+
+    def checkpoint(self, message: str, progress: int) -> None:
+        self._wait_until_runnable()
         self._emit(TaskEvent(self.task_id, TaskStatus.RUNNING, message, max(0, min(progress, 100))))
+
+    def control_point(self, message: str, progress: int = 0) -> None:
+        """Pause or cancel safely at a workflow boundary, then relay its progress message."""
+
+        self.checkpoint(message, progress)
 
     def log(self, message: str, progress: int = 0) -> None:
         self._emit(TaskEvent(self.task_id, TaskStatus.RUNNING, message, max(0, min(progress, 100))))
@@ -111,12 +120,16 @@ class StudioTaskController:
     def pause(self, task_id: str) -> None:
         control = self._controls[task_id]
         with control.condition:
+            if control.cancelled:
+                return
             control.paused = True
         self._emit(TaskEvent(task_id, TaskStatus.PAUSED, "任务将在当前阶段结束后暂停", 0))
 
     def resume(self, task_id: str) -> None:
         control = self._controls[task_id]
         with control.condition:
+            if control.cancelled:
+                return
             control.paused = False
             control.condition.notify_all()
         self._emit(TaskEvent(task_id, TaskStatus.RUNNING, "任务继续", 0))
@@ -127,6 +140,7 @@ class StudioTaskController:
             control.cancelled = True
             control.paused = False
             control.condition.notify_all()
+        self._emit(TaskEvent(task_id, TaskStatus.CANCELLING, "已请求取消；当前模型请求结束后停止", 0))
 
     def shutdown(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)

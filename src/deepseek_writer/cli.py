@@ -16,10 +16,11 @@ from pydantic import ValidationError
 from .client import DeepSeekClient, WriterError, redact_error
 from .config import DEFAULT_MODEL, Settings
 from .evaluation import EvaluationError, evaluate_candidates
-from .schemas import BatchReport, BatchTask, BatchTaskResult
-from .state import parse_chapter_state, write_chapter_state_atomic
+from .schemas import BatchReport, BatchTask, BatchTaskResult, ChapterState
+from .state import StateValidationError, parse_chapter_state, write_chapter_state_atomic
 
 app = typer.Typer(no_args_is_help=True, help="Safe DeepSeek writing CLI.")
+STATE_EXTRACTION_MAX_TOKENS = 40960
 
 
 @dataclass(frozen=True)
@@ -292,28 +293,44 @@ def run_extract_state(
     model: str | None = None,
     system: str | None = None,
     user_prompt: str | None = None,
+    mode: str = "thinking",
     raise_errors: bool = False,
 ) -> GenerationResult:
     _ = read(schema_path)
     source = read(input_path)
+    runtime_schema = json.dumps(
+        ChapterState.model_json_schema(),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     instruction = (
-        "Return only one strict JSON object with exactly these fields: world_settings, character_profiles, "
-        "character_relationships, events, timeline, locations, foreshadows, resolved_foreshadows, "
-        "unresolved_foreshadows, character_goals, character_known_information, character_unknown_information, "
-        "protected_facts, next_chapter_beats. Do not use Markdown fences or explanatory text."
+        "Return only one strict ChapterState JSON object matching this runtime schema: "
+        + runtime_schema
+        + " Do not use Markdown fences or explanatory text. Preserve structured character details in "
+        "character_profiles and do not compress them into summary strings."
     )
     try:
         result = request_generation(
             system or "You extract machine-readable fiction state without adding unsupported facts.",
             user_prompt or instruction + "\n\n## Source\n" + source,
-            "thinking",
-            4096,
+            mode,
+            STATE_EXTRACTION_MAX_TOKENS,
             None,
             None,
             model,
             True,
         )
-        state = parse_chapter_state(result.text)
+        try:
+            state = parse_chapter_state(result.text)
+        except StateValidationError as exc:
+            choices = getattr(result.response, "choices", None)
+            finish_reason = getattr(choices[0], "finish_reason", None) if choices else None
+            if finish_reason == "length":
+                raise StateValidationError(
+                    "State JSON parsing failed: model response was truncated before completing one strict JSON object."
+                ) from exc
+            raise
         write_chapter_state_atomic(state, output_path)
     except WriterError as error:
         if raise_errors:

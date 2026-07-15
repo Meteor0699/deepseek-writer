@@ -5,11 +5,32 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
+class CharacterProfile(BaseModel):
+    """Structured character state with legacy string-profile compatibility."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    identity: str | None = None
+    personality: list[str] = Field(default_factory=list)
+    motivation: str | None = None
+    knowledge: list[str] = Field(default_factory=list)
+    relationships: dict[str, str] = Field(default_factory=dict)
+    current_state: dict[str, str] = Field(default_factory=dict)
+    items: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def upgrade_legacy_string(cls, value: object) -> object:
+        if isinstance(value, str):
+            return {"identity": value}
+        return value
+
+
 class ChapterState(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     world_settings: list[str]
-    character_profiles: dict[str, str]
+    character_profiles: dict[str, CharacterProfile]
     character_relationships: list[str]
     events: list[str]
     timeline: list[str]

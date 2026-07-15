@@ -1,17 +1,19 @@
 from __future__ import annotations
 
+from concurrent.futures import Future
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QApplication, QLineEdit, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit, QMessageBox
 from PySide6.QtTest import QSignalSpy
 
 from deepseek_writer.app.dialogs import NewProjectDialog
 from deepseek_writer.app.main_window import MainWindow, default_studio_root
 from deepseek_writer.services.api_configuration import ConnectivityResult
-from deepseek_writer.services.controller import TaskEvent, TaskStatus
+from deepseek_writer.services.controller import StudioTaskController, TaskEvent, TaskHandle, TaskStatus
+from deepseek_writer.services.workflow import CreationWorkflow
 
-from studio_helpers import MockStudioBackend, mock_api_configuration
+from studio_helpers import MockStudioBackend, create_studio_project, mock_api_configuration
 
 
 def application() -> QApplication:
@@ -33,7 +35,83 @@ def test_main_window_imports_and_starts_offscreen(tmp_path: Path) -> None:
     assert window.tabs.tabText(3) == "模型与 API"
     assert window.project_list.count() == 0
     assert window.api_key_edit.echoMode() == QLineEdit.EchoMode.Password
+    assert window.human_feedback_editor.objectName() == "humanRevisionFeedback"
+    assert window.revise_button.text() == "按人工意见重新修改"
 
+    window.close()
+    app.processEvents()
+
+
+def test_human_revision_requires_feedback_and_submits_current_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = application()
+    repository, project_path = create_studio_project(tmp_path)
+    backend = MockStudioBackend()
+    workflow = CreationWorkflow(repository, backend)
+    controller = StudioTaskController()
+    result = controller.submit(lambda context: workflow.run(project_path, context)).future.result(timeout=5)
+    window = MainWindow(
+        repository.root,
+        tmp_path / "exports",
+        backend=backend,
+        api_configuration=mock_api_configuration(tmp_path),
+    )
+    window.current_project_path = project_path
+    window.current_result = result
+    messages: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "information",
+        lambda parent, title, message: messages.append((title, message)),
+    )
+    submitted: list[tuple[Path, str | None, object | None]] = []
+    monkeypatch.setattr(
+        window.bridge,
+        "start",
+        lambda path, **kwargs: submitted.append(
+            (Path(path), kwargs.get("human_feedback"), kwargs.get("revision_source"))
+        )
+        or "task-human-revision",
+    )
+
+    window.start_revision()
+    assert messages[-1] == ("请输入意见", "请先填写人工修改意见，再开始重新修改。")
+    assert submitted == []
+
+    window.human_feedback_editor.setPlainText("修正人物动机并保留结尾。")
+    window.start_revision()
+
+    assert submitted == [(project_path, "修正人物动机并保留结尾。", result.candidate_path)]
+    assert "task-human-revision" in window.log_output.toPlainText()
+    window.close()
+    controller.shutdown()
+    app.processEvents()
+
+
+def test_chapter_numbers_are_one_based_in_the_interface(tmp_path: Path) -> None:
+    app = application()
+    window = MainWindow(
+        tmp_path / "projects",
+        tmp_path / "exports",
+        backend=MockStudioBackend(),
+        api_configuration=mock_api_configuration(tmp_path),
+    )
+    project, paths = window.repository.create("雨夜时钟", "旧车站时钟停在午夜。")
+    window.current_project_path = paths.root
+
+    window.refresh_projects()
+    window.load_current_project()
+
+    assert "第 1 章" in window.project_list.item(0).text()
+    assert window.current_chapter.text() == "1"
+
+    window.repository.save(project.model_copy(update={"status": "review"}), paths.root)
+    window.refresh_projects()
+    window.load_current_project()
+
+    assert "第 1 章" in window.project_list.item(0).text()
+    assert window.current_chapter.text() == "1"
     window.close()
     app.processEvents()
 
@@ -131,6 +209,39 @@ def test_window_loads_and_saves_project_model_settings(tmp_path: Path) -> None:
     assert window.api_key_edit.text() == ""
     assert "credential-only-secret" not in window.log_output.toPlainText()
     assert list(tmp_path.rglob("*.sqlite")) == []
+    window.close()
+    app.processEvents()
+
+
+def test_workflow_control_buttons_follow_task_status(tmp_path: Path) -> None:
+    app = application()
+    window = MainWindow(
+        tmp_path / "projects",
+        tmp_path / "exports",
+        backend=MockStudioBackend(),
+        api_configuration=mock_api_configuration(tmp_path),
+    )
+    future: Future[object] = Future()
+    window.bridge.current = TaskHandle("workflow-task", future)
+
+    window._on_task_event(TaskEvent("workflow-task", TaskStatus.RUNNING, "running", 10))
+    assert window.pause_button.isEnabled()
+    assert not window.resume_button.isEnabled()
+    assert window.cancel_button.isEnabled()
+    assert not window.start_button.isEnabled()
+
+    window._on_task_event(TaskEvent("workflow-task", TaskStatus.PAUSED, "paused", 10))
+    assert not window.pause_button.isEnabled()
+    assert window.resume_button.isEnabled()
+    assert window.cancel_button.isEnabled()
+
+    window._on_task_event(TaskEvent("workflow-task", TaskStatus.CANCELLING, "cancelling", 10))
+    assert not window.pause_button.isEnabled()
+    assert not window.resume_button.isEnabled()
+    assert not window.cancel_button.isEnabled()
+
+    window._on_task_event(TaskEvent("workflow-task", TaskStatus.CANCELLED, "cancelled", 10))
+    assert window.start_button.isEnabled()
     window.close()
     app.processEvents()
 
@@ -338,6 +449,102 @@ def test_approve_then_generate_next_requires_successful_human_approval(
     monkeypatch.setattr(window, "_approve_current_chapter", lambda: True)
     window.approve_and_start_next_chapter()
     assert started == [True]
+    window.close()
+    app.processEvents()
+
+
+def test_review_result_survives_project_list_refresh(tmp_path: Path) -> None:
+    app = application()
+    repository, project_path = create_studio_project(tmp_path)
+    backend = MockStudioBackend()
+    api_configuration = mock_api_configuration(tmp_path)
+    workflow = CreationWorkflow(repository, backend)
+    controller = StudioTaskController()
+    result = controller.submit(lambda context: workflow.run(project_path, context)).future.result(timeout=5)
+    window = MainWindow(
+        repository.root,
+        tmp_path / "exports",
+        backend=backend,
+        api_configuration=api_configuration,
+    )
+    window.current_project_path = project_path
+    window.current_result = result
+
+    window.refresh_projects()
+
+    assert window.current_result == result
+    window.close()
+    controller.shutdown()
+    app.processEvents()
+
+
+def test_reopened_review_can_be_approved_and_exported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = application()
+    repository, project_path = create_studio_project(tmp_path)
+    backend = MockStudioBackend()
+    controller = StudioTaskController()
+    workflow = CreationWorkflow(repository, backend)
+    controller.submit(lambda context: workflow.run(project_path, context)).future.result(timeout=5)
+    window = MainWindow(
+        repository.root,
+        tmp_path / "exports",
+        backend=backend,
+        api_configuration=mock_api_configuration(tmp_path),
+    )
+    information_messages: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "information",
+        lambda parent, title, message: information_messages.append((title, message)),
+    )
+
+    window.project_list.setCurrentRow(0)
+    app.processEvents()
+
+    assert window.current_result is not None
+    assert "林夏在旧车站" in window.chapter_editor.toPlainText()
+    assert window._approve_current_chapter() is True
+    assert (project_path / "chapters" / "chapter-001.md").is_file()
+    assert information_messages[-1] == ("审核完成", "第 1 章已人工通过，正文和小说状态均已保存。")
+
+    assert window._approve_current_chapter() is False
+    assert information_messages[-1] == ("提示", "第 1 章已经人工通过，无需重复审批。")
+
+    selected_export = tmp_path / "chosen-location" / "自定义书名.docx"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *args: (str(selected_export), "Word 文档 (*.docx)"),
+    )
+    window.export_current_project()
+
+    assert selected_export.is_file()
+    assert not (tmp_path / "exports" / "雨夜时钟.docx").exists()
+    assert information_messages[-1][0] == "导出完成"
+    assert str(selected_export) in information_messages[-1][1]
+    window.close()
+    controller.shutdown()
+    app.processEvents()
+
+
+def test_word_export_dialog_cancel_writes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = application()
+    repository, project_path = create_studio_project(tmp_path)
+    (project_path / "chapters" / "chapter-001.md").write_text("已批准正文。", encoding="utf-8")
+    window = MainWindow(
+        repository.root,
+        tmp_path / "exports",
+        backend=MockStudioBackend(),
+        api_configuration=mock_api_configuration(tmp_path),
+    )
+    window.current_project_path = project_path
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: ("", ""))
+
+    window.export_current_project()
+
+    assert list((tmp_path / "exports").glob("*.docx")) == []
     window.close()
     app.processEvents()
 

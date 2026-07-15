@@ -40,6 +40,16 @@ D:\Python313\python.exe -m venv .venv
 
 `desktop` 使用 `PySide6-Essentials` 提供正式的 `PySide6` Python 命名空间，并安装 `python-docx`；`build` 安装 PyInstaller。CLI 用户无需安装这两个可选组。
 
+## 发布到 GitHub
+
+在仓库根目录双击或从命令提示符运行 `publish-github.cmd`。脚本会检查 Git 与 GitHub CLI、必要时通过 `winget` 安装 GitHub CLI、引导浏览器登录、运行本地测试、提交当前已跟踪的源码改动、推送当前分支，并创建草稿 PR。
+
+它只添加已跟踪的项目文件和脚本自身；`.gitignore` 中的 EXE、`build/dist/`、`.venv/`、项目正文、导出文件、`.env` 和凭据文件不会被上传。可选地传入提交说明：
+
+```cmd
+publish-github.cmd "Update DeepSeek Writer Studio"
+```
+
 安装后验证：
 
 ```powershell
@@ -116,9 +126,11 @@ projects/小说名/
 - 失败任务保留核心 pipeline checkpoint，下次从已有运行恢复。
 - 已终止的审核运行不会被覆盖；“重新修改”会创建 `chapter-NNN-work-2` 等新版本目录。
 - 审核页左侧显示最终候选正文，右侧显示总分、维度分、critical/high 问题和修改建议。
+- 审核页提供“人工修改意见”输入区；点击“按人工意见重新修改”后，当前候选正文、原章节计划和人工意见会组成新的修订输入，再执行完整写作与审核流水线。意见正文不会写入日志或 pipeline report。
+- 从第二章开始，Studio 会把最近 10 个已人工批准章节的完整正文，以及每章持久化的结构化章节记忆，与累计 `ChapterState` 一起提供给章节计划、写作、改写和审核阶段。章节记忆保存在 `states/chapter-memories/chapter-NNN.json`，记录场景、环境与地点变化、人物行动和知识、事件、物品、关系、伏笔、未决问题及结尾钩子；审核上下文不可用时至少保存经验证的章后状态作为降级记录。这样可以利用长上下文回看近期全文，同时用结构化记录维持更长期的细节。
 - AI gate 通过仍不提交 canon。只有用户点击“人工通过”，才把候选章节写入 `chapters/chapter-NNN.md`，并把已验证 `proposed-state.json` 原子提交为当前状态。
 - “批准后生成下一章”先执行同一人工审批和 canon 提交；只有审批成功后才显式启动下一章。审批失败或候选状态无效时不会发起下一章请求，也不存在无人值守连续生成。
-- Word 导出只包含人工通过的章节，生成封面、静态目录、章节标题和正文。
+- Word 导出只包含人工通过的章节，生成封面、静态目录、章节标题和正文；点击“导出 Word”后由 Windows 保存对话框选择目录和文件名，取消对话框不会写入文件，未填写 `.docx` 扩展名时会自动补全。
 - 项目备份输出 ZIP；版本快照保存在项目 `backups/` 下。
 
 ### 打包 Windows EXE
@@ -131,10 +143,10 @@ powershell -ExecutionPolicy Bypass -File ".\build\build.ps1"
 成功后双击：
 
 ```text
-build\dist\DeepSeekWriterStudio.exe
+build\dist\DeepSeekWriterStudio\DeepSeekWriterStudio.exe
 ```
 
-构建使用 [DeepSeekWriterStudio.spec](build/DeepSeekWriterStudio.spec)，窗口模式不打开控制台。发布前仍应在干净 Windows 10/11 机器上验证启动、Qt 插件、网络代理、字体和 Word 导出。
+构建使用 [DeepSeekWriterStudio.spec](build/DeepSeekWriterStudio.spec)，窗口模式不打开控制台。桌面程序使用 PyInstaller `onedir` 便携目录发布，避免单文件启动时在 `%TEMP%` 解压 PySide6 DLL 所导致的 `Failed to extract entry` 或 `decompression resulted in return code -1`。运行和复制时必须保留整个 `build\dist\DeepSeekWriterStudio` 文件夹，不能只移动其中的 EXE。打包关闭 UPX，降低安全软件误报或拦截运行库的概率。发布前仍应在干净 Windows 10/11 机器上验证启动、Qt 插件、网络代理、字体和 Word 导出。
 
 ### 当前桌面版边界
 
@@ -291,7 +303,7 @@ extract-state
 
 ## Pipeline
 
-第一版 `pipeline` 执行 `fiction-draft → critique → rewrite → polish → structural check → 可选 build-review-context → eval → 质量门禁 → extract-state`。`quality_gate_mode=auto` 时，local eval 使用 structural gate，只有正文为空/过短、占位符、严重重复、严重格式失衡或 high severity issue 等阻断问题才触发重写；model eval 才使用综合模型评分。local 的约 50–56 分是低置信度启发式参考，不是文学质量不合格结论，也不得因此反复调用 API。显式 `score` 可强制按分数门禁（local 下不推荐），显式 `structural` 则忽略 `min_score`。达到修订上限仍有当前策略的阻断条件时状态为 `quality_gate_failed`，不会提取或提交状态。它不运行 `fiction-outline` 或 `compare`，不支持并发、多候选、多模型评审、多章自动续写、上传、发布或无限重写。
+第一版 `pipeline` 执行 `fiction-draft → critique → rewrite → polish → structural check → 可选 build-review-context → eval → 质量门禁 → extract-state`。`quality_gate_mode=auto` 时，local eval 使用 structural gate，只有正文为空/过短、占位符、严重重复、严重格式失衡或 high severity issue 等阻断问题才触发重写；model eval 才使用综合模型评分。model eval 即使已经通过门禁，只要仍返回明确的 issue、suggestion 或 weakness，且配置的最大重写次数还有余量，pipeline 也会把该次 evaluation/deep-review JSON 交给 writer，额外执行且只执行一次 `rewrite → polish → evaluation`；没有可操作反馈不会空转，达到重写上限也不会越界。local 的约 50–56 分是低置信度启发式参考，不是文学质量不合格结论，也不得因此反复调用 API。显式 `score` 可强制按分数门禁（local 下不推荐），显式 `structural` 则忽略 `min_score`。达到修订上限仍有当前策略的阻断条件时状态为 `quality_gate_failed`，不会提取或提交状态。它不运行 `fiction-outline` 或 `compare`，不支持并发、多候选、多模型评审、多章自动续写、上传、发布或无限重写。
 
 配置支持 `.json`、`.yaml` 和 `.yml`，相对路径以配置文件目录为基准。示例见 [chapter-pipeline.yaml](examples/chapter-pipeline.yaml) 和 [chapter-001-brief.md](examples/chapter-001-brief.md)：
 
@@ -331,6 +343,8 @@ dry-run 只显示 `prompt_cache_strategy`、协议版本和稳定前缀 SHA-256�
 - [chapter-pipeline-cache-off.yaml](examples/chapter-pipeline-cache-off.yaml)：仅用于 Prompt 前缀 A/B 排障。
 
 `critique` 和 `evaluation` 严格隔离：critic 不打综合分、不知道门槛，也不决定放行；evaluator 看当前待评正文、章节目标、必要状态和 rubric，但看不到 critique、rewrite 内部指令、上一轮分数或通过门槛。deep-review 使用独立 system prefix 和请求，不接收首次评分，避免锚定。所有结果都必须通过 Pydantic；模型上报的总分不会被直接信任，最终采用 rubric 维度的本地重算结果。
+
+writer 的第一次 rewrite 始终使用 critic 的结构化审稿意见。随后若 model evaluation/deep-review 已通过但仍留下可操作反馈，writer 会在剩余重写额度内再吸收一次该评估 JSON；修改后的正文必须重新 polish 和 evaluation，旧分数不会直接沿用。这一反馈迭代最多触发一次，并继续受 `max_rewrite_attempts` 限制。
 
 `review_context.enabled` 默认是 `false`，旧配置不会增加调用。启用后，只有 polish 正文先通过本地 structural check 才调用 `build-review-context`。该阶段只输出严格 JSON，记录章节摘要、场景、人物、事件、因果、时间线、状态变化、伏笔和未解决问题；不得改写、评分、批准或替正文辩护。产物以 `source_text_sha256` 绑定当前 polish 正文，resume 仅在正文和上下文文件都未变化且重新校验通过时复用。正文改变会使旧上下文失效。
 

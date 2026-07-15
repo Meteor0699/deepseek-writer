@@ -4,7 +4,22 @@
   "type": "object",
   "properties": {
     "world_settings": {"type": "array", "items": {"type": "string"}},
-    "character_profiles": {"type": "object", "additionalProperties": {"type": "string"}},
+    "character_profiles": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "identity": {"type": ["string", "null"]},
+          "personality": {"type": "array", "items": {"type": "string"}},
+          "motivation": {"type": ["string", "null"]},
+          "knowledge": {"type": "array", "items": {"type": "string"}},
+          "relationships": {"type": "object", "additionalProperties": {"type": "string"}},
+          "current_state": {"type": "object", "additionalProperties": {"type": "string"}},
+          "items": {"type": "array", "items": {"type": "string"}}
+        },
+        "additionalProperties": false
+      }
+    },
     "character_relationships": {"type": "array", "items": {"type": "string"}},
     "events": {"type": "array", "items": {"type": "string"}},
     "timeline": {"type": "array", "items": {"type": "string"}},

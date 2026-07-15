@@ -8,7 +8,13 @@ import yaml
 
 from deepseek_writer.evaluation import load_rubric
 from deepseek_writer.pipeline import PipelineOperations
-from deepseek_writer.schemas import CandidateEvaluation, DimensionScore, EvaluationIssue, EvaluationReport
+from deepseek_writer.schemas import (
+    CandidateEvaluation,
+    DimensionScore,
+    EvaluationIssue,
+    EvaluationReport,
+    EvaluationSuggestion,
+)
 from deepseek_writer.state import parse_chapter_state, write_chapter_state_atomic
 
 
@@ -101,6 +107,7 @@ class MockPipelineOperations:
         invalid_state: bool = False,
         polished_text: str | None = None,
         issues: list[EvaluationIssue] | None = None,
+        suggestions: list[EvaluationSuggestion] | None = None,
         warnings: list[str] | None = None,
         low_confidence: bool = False,
         usages: list[dict[str, int]] | None = None,
@@ -113,6 +120,7 @@ class MockPipelineOperations:
         self.invalid_state = invalid_state
         self.polished_text = polished_text
         self.issues = issues or []
+        self.suggestions = suggestions or []
         self.warnings = warnings or ["mock evaluation"]
         self.low_confidence = low_confidence
         self.calls: list[str] = []
@@ -125,6 +133,7 @@ class MockPipelineOperations:
         self.fail_evaluation_call = fail_evaluation_call
         self.review_context = review_context
         self.evaluation_review_contexts: list[dict[str, object] | None] = []
+        self.extract_state_modes: list[object] = []
 
     def _response(self) -> object:
         usage = self.usages.pop(0) if self.usages else None
@@ -207,7 +216,7 @@ class MockPipelineOperations:
                     strengths=[],
                     weaknesses=[],
                     issues=self.issues,
-                    suggestions=[],
+                    suggestions=self.suggestions,
                 )
             ],
             ranking=[["chapter-001"]],
@@ -218,6 +227,7 @@ class MockPipelineOperations:
     def extract_state(self, *args: object, **kwargs: object) -> object:
         self.calls.append("extract-state")
         self.writer_models.append(kwargs.get("model"))
+        self.extract_state_modes.append(kwargs.get("mode"))
         self.system_messages.append(kwargs.get("system") if isinstance(kwargs.get("system"), str) else None)
         self.user_messages.append(str(kwargs.get("user_prompt", "")))
         if self.fail_stage == "extract-state":

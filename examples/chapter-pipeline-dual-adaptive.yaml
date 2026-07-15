@@ -10,7 +10,7 @@ models:
   critic: {provider: "deepseek", model: "deepseek-v4-pro", thinking: "off"}
   evaluator: {provider: "deepseek", model: "deepseek-v4-pro", thinking: "adaptive"}
   review_context_builder: {provider: "deepseek", model: "deepseek-v4-flash", thinking: "off"}
-  state_extractor: {provider: "deepseek", model: "deepseek-v4-flash", thinking: "off"}
+  state_extractor: {provider: "deepseek", model: "deepseek-v4-flash", thinking: "on"}
 
 evaluation_mode: "model"
 quality_gate_mode: "hybrid"

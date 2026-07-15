@@ -29,7 +29,8 @@ def test_pipeline_commit_true_atomically_writes_validated_state(tmp_path: Path) 
 
     assert report.state_committed is True
     assert config.state_output is not None
-    assert load_chapter_state(config.state_output).character_profiles == valid_state_data()["character_profiles"]
+    profiles = load_chapter_state(config.state_output).character_profiles
+    assert {name: profile.identity for name, profile in profiles.items()} == valid_state_data()["character_profiles"]
 
 
 def test_invalid_extracted_state_never_creates_proposed_or_committed_state(tmp_path: Path) -> None:

@@ -132,6 +132,7 @@ class PipelineStageResult(BaseModel):
     attempt: int | None = None
     error_type: str | None = None
     error_message: str | None = None
+    skip_reason: str | None = None
     model: str | None = None
     role: str | None = None
     provider: str | None = None
@@ -270,6 +271,15 @@ def resolved_quality_gate_mode(config: PipelineConfig) -> Literal["score", "stru
     if config.quality_gate_mode == "auto":
         return "hybrid" if config.evaluation_mode == "model" else "structural"
     return config.quality_gate_mode
+
+
+def _has_actionable_evaluation_feedback(report: EvaluationReport | None) -> bool:
+    if report is None or report.evaluation_mode != "model":
+        return False
+    return any(
+        candidate.issues or candidate.suggestions or candidate.weaknesses
+        for candidate in report.candidates
+    )
 
 
 def model_role(config: PipelineConfig, role: str) -> ModelRoleConfig:
@@ -721,7 +731,11 @@ class _PipelineRunner:
             self.checkpoint = self._load_checkpoint()
             self.pipeline_id = self.checkpoint.pipeline_id
             self.created_at = self.checkpoint.created_at
-            self.history = [stage for stage in self.checkpoint.stages if stage.error_type is None]
+            self.history = [
+                stage
+                for stage in self.checkpoint.stages
+                if stage.error_type is None and stage.status != "skipped"
+            ]
         else:
             if self.checkpoint_path.exists() or self.report_path.exists():
                 raise PipelineError("Pipeline output already contains a run; use --resume")
@@ -752,8 +766,13 @@ class _PipelineRunner:
             raise PipelineError("Resume requires a readable checkpoint.json") from exc
         except (ValidationError, ValueError) as exc:
             raise PipelineError("checkpoint.json is invalid") from exc
-        if checkpoint.status in {"success", "quality_gate_failed", "needs_human_review"}:
+        if checkpoint.status in {"success", "quality_gate_failed"}:
             raise PipelineError("Completed pipeline has no resumable stage")
+        if checkpoint.status == "needs_human_review":
+            has_failed_stage = any(stage.status == "failed" for stage in checkpoint.stages)
+            if not has_failed_stage:
+                raise PipelineError("Completed pipeline has no resumable stage")
+            checkpoint.status = "failed"
         if checkpoint.config_hash != _config_hash(self.config):
             raise PipelineError("Pipeline config changed; resume refused")
         if checkpoint.project_name != self.config.project_name or checkpoint.chapter_id != self.config.chapter_id:
@@ -779,9 +798,8 @@ class _PipelineRunner:
             else ["Model evaluation is subjective and requires human review."]
         )
         warnings.extend(self.evaluation_warnings)
-        latest_gate = self.checkpoint.gate_details.get(
-            f"quality-gate-attempt-{self.checkpoint.revision}"
-        )
+        latest_gate_key = f"quality-gate-attempt-{self.checkpoint.revision}"
+        latest_gate = self.checkpoint.gate_details.get(latest_gate_key)
         if latest_gate is not None:
             warnings.extend(latest_gate.warning_reasons)
         usage_records = [
@@ -819,7 +837,7 @@ class _PipelineRunner:
             attempts=self.checkpoint.revision,
             final_score=self.checkpoint.last_score,
             weighted_total=self.checkpoint.last_score,
-            quality_gate_passed=any(self.checkpoint.gate_results.values()),
+            quality_gate_passed=self.checkpoint.gate_results.get(latest_gate_key, False),
             blocking_reasons=latest_gate.blocking_reasons if latest_gate is not None else [],
             prompt_cache_strategy=self.config.prompt_cache_strategy,
             writer_stable_prefix_sha256=(stable_prefix_sha256(self.writer_prefix) if self.writer_prefix else None),
@@ -910,9 +928,18 @@ class _PipelineRunner:
         if self._reused(stage, attempt, output):
             return output
         if output.exists():
-            raise PipelineError(f"Untracked pipeline output already exists: {output.name}")
+            retrying_failed_stage = stage not in self.checkpoint.completed_stages and any(
+                item.stage == stage and item.status == "failed" for item in self.checkpoint.stages
+            )
+            if not retrying_failed_stage:
+                raise PipelineError(f"Untracked pipeline output already exists: {output.name}")
+            try:
+                output.unlink()
+            except OSError as exc:
+                raise PipelineError(f"Failed stage output could not be cleared: {output.name}") from exc
         started = _now()
         self.checkpoint.current_stage = stage
+        self.progress(f"[pipeline] {stage}: started")
         try:
             action_result = action()
             if isinstance(action_result, StageActionResult):
@@ -924,6 +951,10 @@ class _PipelineRunner:
             if not output.is_file():
                 raise PipelineError(f"Pipeline stage did not create {output.name}")
         except Exception as exc:
+            try:
+                output.unlink(missing_ok=True)
+            except OSError:
+                pass
             result = PipelineStageResult(
                 stage=stage,
                 status="failed",
@@ -944,6 +975,7 @@ class _PipelineRunner:
             self.report_stages.append(result)
             self.history.append(result)
             self._persist("failed")
+            self.progress(f"[pipeline] {stage}: failed: {result.error_message}")
             raise PipelineError(f"Pipeline stage {stage} failed: {result.error_message}") from exc
         result = PipelineStageResult(
             stage=stage,
@@ -970,6 +1002,39 @@ class _PipelineRunner:
         self.progress(f"[pipeline] {stage}: success")
         self._progress_usage(stage, usage)
         return output
+
+    def _record_skipped_stage(self, stage: str, reason: str, *, attempt: int | None = None) -> None:
+        now = _now()
+        result = PipelineStageResult(
+            stage=stage,
+            status="skipped",
+            started_at=now,
+            finished_at=now,
+            attempt=attempt,
+            skip_reason=reason,
+        )
+        self.report_stages.append(result)
+        self.history.append(result)
+        self.progress(f"[pipeline] {stage}: skipped: {reason}")
+
+    def _record_stages_blocked_by_critique(self, reason: str) -> None:
+        revision_limit = (
+            self.config.effective_review().max_rewrite_attempts
+            if resolved_quality_gate_mode(self.config) == "hybrid"
+            else self.config.max_revisions
+        )
+        attempts = list(range(1, revision_limit + 1)) if revision_limit else [0]
+        for attempt in attempts:
+            if attempt:
+                self._record_skipped_stage(f"rewrite-attempt-{attempt}", reason, attempt=attempt)
+            self._record_skipped_stage(f"polish-attempt-{attempt}", reason, attempt=attempt)
+            if self.config.review_context.enabled:
+                self._record_skipped_stage(f"review-context-attempt-{attempt}", reason, attempt=attempt)
+            self._record_skipped_stage(f"eval-attempt-{attempt}", reason, attempt=attempt)
+            self._record_skipped_stage(f"quality-gate-attempt-{attempt}", reason, attempt=attempt)
+        self._record_skipped_stage("extract-state", reason)
+        if self.config.commit_state:
+            self._record_skipped_stage("commit-state", reason)
 
     def _progress_usage(self, stage: str, usage: TokenUsage | None) -> None:
         if usage is None or not usage.reported:
@@ -1415,6 +1480,7 @@ class _PipelineRunner:
         self.progress("[pipeline] commit-state: success")
 
     def run(self) -> PipelineReport:
+        self.progress("[pipeline] START")
         draft_role, draft_model = stage_model(self.config, "draft")
         draft = self.output_dir / "01-draft.md"
         self._run_output_stage(
@@ -1466,10 +1532,17 @@ class _PipelineRunner:
                 provider=critic_model.provider,
                 thinking_mode=critic_model.thinking,
             )
-        except PipelineError:
+        except PipelineError as exc:
+            failed = next(
+                (stage for stage in reversed(self.report_stages) if stage.stage == "critique" and stage.status == "failed"),
+                None,
+            )
+            detail = failed.error_message if failed is not None and failed.error_message else _safe_stage_error(exc)
+            reason = f"blocked because critique failed: {detail}"
+            self._record_stages_blocked_by_critique(reason)
             self.checkpoint.current_stage = "critique"
-            self._persist("needs_human_review")
-            return self._report("needs_human_review")
+            self._persist("failed")
+            raise
 
         current = draft
         previous_eval: Path | None = None
@@ -1480,6 +1553,7 @@ class _PipelineRunner:
         )
         attempts = list(range(1, revision_limit + 1)) if revision_limit else [0]
         gate_passed = False
+        feedback_revision_used = False
         for attempt in attempts:
             if attempt:
                 rewrite = self.output_dir / f"03-rewrite-attempt-{attempt}.md"
@@ -1577,6 +1651,21 @@ class _PipelineRunner:
                 evaluation,
                 attempts_exhausted=attempt == attempts[-1],
             )
+            actionable_feedback = _has_actionable_evaluation_feedback(evaluation)
+            if gate_passed and actionable_feedback and not feedback_revision_used:
+                if attempt < attempts[-1]:
+                    feedback_revision_used = True
+                    gate_passed = False
+                    self.progress(
+                        "[pipeline] model feedback revision: scheduled once after the passing quality gate"
+                    )
+                    continue
+                warning = (
+                    "Model evaluation contains actionable feedback, but the configured rewrite limit leaves no "
+                    "additional revision attempt; human review is required."
+                )
+                self.evaluation_warnings.append(warning)
+                self.progress(f"[pipeline] warning: {warning}")
             if gate_passed:
                 break
 
@@ -1592,6 +1681,7 @@ class _PipelineRunner:
 
         proposed = self.output_dir / "proposed-state.json"
         extractor_role, extractor_model = stage_model(self.config, "extract-state")
+        extractor_mode = "thinking"
         def extract_action() -> TokenUsage:
             if self.writer_prefix is None:
                 result = self.operations.extract_state(
@@ -1600,6 +1690,7 @@ class _PipelineRunner:
                     proposed,
                     model=extractor_model.model,
                     system=self.system,
+                    mode=extractor_mode,
                     raise_errors=True,
                 )
             else:
@@ -1620,6 +1711,7 @@ class _PipelineRunner:
                     model=extractor_model.model,
                     system=prompt.system_message,
                     user_prompt=prompt.user_message,
+                    mode=extractor_mode,
                     raise_errors=True,
                 )
             return parse_token_usage(getattr(result, "response", None))
@@ -1631,7 +1723,7 @@ class _PipelineRunner:
             model=extractor_model.model,
             role=extractor_role,
             provider=extractor_model.provider,
-            thinking_mode=extractor_model.thinking,
+            thinking_mode="on",
         )
         self._commit_state(proposed)
         self.checkpoint.current_stage = None

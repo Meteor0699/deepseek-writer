@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from deepseek_writer.pipeline import PipelineError, load_pipeline_config, resolved_quality_gate_mode, run_pipeline
+from deepseek_writer.schemas import EvaluationSuggestion
 
 from pipeline_helpers import MockPipelineOperations, base_config, write_config
 
@@ -42,6 +43,71 @@ def test_dual_model_stage_routing(tmp_path: Path) -> None:
     assert stage_models["polish-attempt-1"] == "flash-test"
     assert stage_models["eval-attempt-1"] == "pro-test"
     assert stage_models["extract-state"] == "flash-test"
+    assert mock.extract_state_modes == ["thinking"]
+
+
+def test_state_extractor_keeps_thinking_for_legacy_off_configuration(tmp_path: Path) -> None:
+    data = dual_config()
+    config = load_pipeline_config(write_config(tmp_path, data))
+    mock = MockPipelineOperations([90])
+
+    report = run_pipeline(config, operations=mock.operations())
+
+    assert report.status == "success"
+    assert mock.extract_state_modes == ["thinking"]
+
+
+def test_passing_model_review_feedback_gets_one_bounded_writer_revision(tmp_path: Path) -> None:
+    config = load_pipeline_config(write_config(tmp_path, dual_config()))
+    suggestion = EvaluationSuggestion(
+        dimension="logic",
+        priority="high",
+        message="Clarify the seven-minute system log gap.",
+    )
+    mock = MockPipelineOperations([94.4, 96.0], suggestions=[suggestion])
+
+    report = run_pipeline(config, operations=mock.operations())
+
+    assert report.status == "success"
+    assert report.attempts == 2
+    assert mock.calls.count("rewrite") == 2
+    assert mock.calls.count("eval:model:pro-test") == 2
+    assert any("Clarify the seven-minute system log gap." in message for message in mock.user_messages)
+    assert sum(stage.stage.startswith("rewrite-attempt-") for stage in report.stages) == 2
+
+
+def test_passing_model_review_without_feedback_does_not_add_empty_revision(tmp_path: Path) -> None:
+    config = load_pipeline_config(write_config(tmp_path, dual_config()))
+    mock = MockPipelineOperations([94.4])
+
+    report = run_pipeline(config, operations=mock.operations())
+
+    assert report.status == "success"
+    assert mock.calls.count("rewrite") == 1
+    assert mock.calls.count("eval:model:pro-test") == 1
+
+
+def test_model_feedback_revision_never_exceeds_configured_limit(tmp_path: Path) -> None:
+    data = dual_config()
+    data["review"] = {
+        "adaptive_deep_review": False,
+        "pass_score": 80,
+        "rewrite_score": 70,
+        "max_rewrite_attempts": 1,
+    }
+    config = load_pipeline_config(write_config(tmp_path, data))
+    suggestion = EvaluationSuggestion(
+        dimension="logic",
+        priority="high",
+        message="Clarify the seven-minute system log gap.",
+    )
+    mock = MockPipelineOperations([94.4], suggestions=[suggestion])
+
+    report = run_pipeline(config, operations=mock.operations())
+
+    assert report.status == "success"
+    assert mock.calls.count("rewrite") == 1
+    assert any("rewrite limit" in warning for warning in report.warnings)
 
 
 def test_custom_stage_role_mapping_overrides_default(tmp_path: Path) -> None:
@@ -127,10 +193,13 @@ def test_structural_failure_skips_pro_evaluator(tmp_path: Path) -> None:
 def test_invalid_critique_schema_stops_pipeline(tmp_path: Path) -> None:
     config = load_pipeline_config(write_config(tmp_path, dual_config()))
 
-    report = run_pipeline(config, operations=MockPipelineOperations([90], invalid_critique=True).operations())
+    with pytest.raises(PipelineError, match="Critique output failed strict schema validation"):
+        run_pipeline(config, operations=MockPipelineOperations([90], invalid_critique=True).operations())
 
-    assert report.status == "needs_human_review"
-    assert report.approval_status == "needs_human_review"
+    report_text = (config.output_dir / "pipeline-report.json").read_text(encoding="utf-8")
+    assert '"status": "failed"' in report_text
+    assert '"stage": "rewrite-attempt-1"' in report_text
+    assert '"status": "skipped"' in report_text
 
 
 def test_evaluator_and_deep_review_use_independent_prefixes(tmp_path: Path) -> None:

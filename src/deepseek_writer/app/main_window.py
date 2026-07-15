@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QCheckBox,
+    QFileDialog,
     QLabel,
     QListWidget,
     QListWidgetItem,
@@ -47,6 +48,13 @@ from ..services.workflow import CreationWorkflow, WorkflowBackend, WorkflowResul
 from ..services.credentials import KeyringCredentialStore
 from .dialogs import NewProjectDialog
 from .qt_bridge import ApiTestBridge, WorkflowBridge
+
+
+def _display_chapter_number(current_chapter: int, status: str) -> int:
+    """Return the one-based chapter number currently visible to the user."""
+    if status in {"writing", "review"}:
+        return current_chapter + 1
+    return max(1, current_chapter)
 
 
 class MainWindow(QMainWindow):
@@ -146,6 +154,7 @@ class MainWindow(QMainWindow):
         self.cancel_button.clicked.connect(self.bridge.cancel)
         for button in (self.start_button, self.pause_button, self.resume_button, self.cancel_button):
             controls.addWidget(button)
+        self._set_workflow_controls(None)
         layout.addLayout(controls)
         layout.addStretch(1)
         return widget
@@ -162,16 +171,24 @@ class MainWindow(QMainWindow):
         splitter.addWidget(self.review_tree)
         splitter.setSizes([700, 400])
         layout.addWidget(splitter, 1)
+        layout.addWidget(QLabel("人工修改意见"))
+        self.human_feedback_editor = QPlainTextEdit()
+        self.human_feedback_editor.setObjectName("humanRevisionFeedback")
+        self.human_feedback_editor.setPlaceholderText(
+            "请输入希望写作模型执行的具体修改，例如：加强结尾钩子、修正人物动机，并保留第二场对话。"
+        )
+        self.human_feedback_editor.setMaximumHeight(120)
+        layout.addWidget(self.human_feedback_editor)
         controls = QHBoxLayout()
-        revise = QPushButton("重新修改")
-        revise.clicked.connect(self.start_creation)
+        self.revise_button = QPushButton("按人工意见重新修改")
+        self.revise_button.clicked.connect(self.start_revision)
         approve = QPushButton("人工通过")
         approve.clicked.connect(self.approve_current_chapter)
         self.approve_next_button = QPushButton("批准后生成下一章")
         self.approve_next_button.clicked.connect(self.approve_and_start_next_chapter)
         export = QPushButton("导出 Word")
         export.clicked.connect(self.export_current_project)
-        controls.addWidget(revise)
+        controls.addWidget(self.revise_button)
         controls.addWidget(approve)
         controls.addWidget(self.approve_next_button)
         controls.addWidget(export)
@@ -270,7 +287,8 @@ class MainWindow(QMainWindow):
         selected = self.current_project_path
         self.project_list.clear()
         for summary in self.repository.list_projects():
-            item = QListWidgetItem(f"{summary.title}\n{summary.status} · 第 {summary.current_chapter} 章")
+            chapter_number = _display_chapter_number(summary.current_chapter, summary.status)
+            item = QListWidgetItem(f"{summary.title}\n{summary.status} · 第 {chapter_number} 章")
             item.setData(Qt.ItemDataRole.UserRole, str(summary.path))
             self.project_list.addItem(item)
             if selected is not None and summary.path == selected:
@@ -304,8 +322,10 @@ class MainWindow(QMainWindow):
         item = self.project_list.currentItem()
         if item is None:
             return
-        self.current_project_path = Path(str(item.data(Qt.ItemDataRole.UserRole)))
-        self.current_result = None
+        selected_path = Path(str(item.data(Qt.ItemDataRole.UserRole)))
+        if self.current_project_path != selected_path:
+            self.current_result = None
+        self.current_project_path = selected_path
         self.load_current_project()
 
     def load_current_project(self) -> None:
@@ -318,7 +338,11 @@ class MainWindow(QMainWindow):
             return
         self.project_title.setText(project.title)
         self.project_status.setText(project.status)
-        self.current_chapter.setText(str(project.current_chapter))
+        self.current_chapter.setText(str(_display_chapter_number(project.current_chapter, project.status)))
+        if self.current_result is None and project.status == "review":
+            self.current_result = self.workflow.recover_review_result(self.current_project_path)
+            if self.current_result is not None:
+                self.load_review(self.current_result.report_path)
         try:
             api_configuration = self.api_configuration.load()
         except ApiConfigurationError as exc:
@@ -487,6 +511,31 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, "连接失败", safe_message)
 
     def start_creation(self) -> None:
+        self._submit_creation()
+
+    def start_revision(self) -> None:
+        if self.current_project_path is None or self.current_result is None:
+            QMessageBox.information(self, "提示", "当前没有可修改的待审核章节。")
+            return
+        if self.current_result.candidate_path is None or not self.current_result.candidate_path.is_file():
+            QMessageBox.warning(self, "无法修改", "当前待审核章节没有可用的正文候选。")
+            return
+        feedback = self.human_feedback_editor.toPlainText().strip()
+        if not feedback:
+            QMessageBox.information(self, "请输入意见", "请先填写人工修改意见，再开始重新修改。")
+            self.human_feedback_editor.setFocus()
+            return
+        if len(feedback) > 20_000:
+            QMessageBox.warning(self, "意见过长", "人工修改意见不能超过 20000 个字符。")
+            return
+        self._submit_creation(human_feedback=feedback, revision_source=self.current_result.candidate_path)
+
+    def _submit_creation(
+        self,
+        *,
+        human_feedback: str | None = None,
+        revision_source: Path | None = None,
+    ) -> None:
         if self.current_project_path is None:
             QMessageBox.information(self, "提示", "请先创建或选择项目。")
             return
@@ -498,13 +547,28 @@ class MainWindow(QMainWindow):
             self.tabs.setCurrentIndex(3)
             return
         try:
-            task_id = self.bridge.start(self.current_project_path)
+            task_id = self.bridge.start(
+                self.current_project_path,
+                human_feedback=human_feedback,
+                revision_source=revision_source,
+            )
         except RuntimeError as exc:
             QMessageBox.information(self, "任务运行中", str(exc))
             return
         self.progress.setValue(0)
+        self._set_workflow_controls(TaskStatus.RUNNING)
         self.tabs.setCurrentIndex(3)
         self.log(f"[studio] task={task_id} submitted")
+
+    def _set_workflow_controls(self, status: TaskStatus | None) -> None:
+        running = status == TaskStatus.RUNNING
+        paused = status == TaskStatus.PAUSED
+        cancelling = status == TaskStatus.CANCELLING
+        active = running or paused or cancelling
+        self.start_button.setEnabled(not active)
+        self.pause_button.setEnabled(running)
+        self.resume_button.setEnabled(paused)
+        self.cancel_button.setEnabled(running or paused)
 
     def _on_task_event(self, event: object) -> None:
         if not isinstance(event, TaskEvent):
@@ -512,6 +576,10 @@ class MainWindow(QMainWindow):
         if event.progress:
             self.progress.setValue(event.progress)
         self.log(f"[studio] {event.status}: {event.message}")
+        current = self.bridge.current
+        if current is None or event.task_id != current.task_id:
+            return
+        self._set_workflow_controls(event.status)
         if event.status in {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}:
             self.refresh_projects()
 
@@ -524,6 +592,7 @@ class MainWindow(QMainWindow):
         self.refresh_projects()
         self.load_current_project()
         self.load_review(result.report_path)
+        self.human_feedback_editor.clear()
         self.tabs.setCurrentIndex(1)
 
     def _on_workflow_failed(self, message: str) -> None:
@@ -592,8 +661,23 @@ class MainWindow(QMainWindow):
 
     def _approve_current_chapter(self) -> bool:
         if self.current_project_path is None or self.current_result is None:
-            QMessageBox.information(self, "提示", "当前没有可审批的章节。")
+            if self.current_project_path is not None:
+                try:
+                    project = self.repository.load(self.current_project_path)
+                except ProjectError:
+                    project = None
+                if project is not None and project.current_chapter > 0:
+                    approved = self.current_project_path / "chapters" / f"chapter-{project.current_chapter:03d}.md"
+                    if approved.is_file():
+                        QMessageBox.information(
+                            self,
+                            "提示",
+                            f"第 {project.current_chapter} 章已经人工通过，无需重复审批。",
+                        )
+                        return False
+            QMessageBox.information(self, "提示", "当前没有等待人工审批的章节。")
             return False
+        chapter_number = int(self.current_result.chapter_id.rsplit("-", 1)[1])
         try:
             output = self.workflow.approve_chapter(self.current_project_path, self.current_result)
         except ValueError as exc:
@@ -603,6 +687,11 @@ class MainWindow(QMainWindow):
         self.log(f"[studio] human approved: {output.name}")
         self.refresh_projects()
         self.load_current_project()
+        QMessageBox.information(
+            self,
+            "审核完成",
+            f"第 {chapter_number} 章已人工通过，正文和小说状态均已保存。",
+        )
         return True
 
     def approve_and_start_next_chapter(self) -> None:
@@ -614,16 +703,31 @@ class MainWindow(QMainWindow):
         if self.current_project_path is None:
             return
         project = self.repository.load(self.current_project_path)
+        selected_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "导出 Word 小说",
+            str(self.exports_root / f"{project.title}.docx"),
+            "Word 文档 (*.docx)",
+        )
+        if not selected_path:
+            return
+        output_path = Path(selected_path)
+        if output_path.suffix.lower() != ".docx":
+            output_path = Path(f"{output_path}.docx")
         try:
             output = export_novel_docx(
                 self.repository,
                 self.current_project_path,
-                self.exports_root / f"{project.title}.docx",
+                output_path,
             )
         except ValueError as exc:
-            QMessageBox.warning(self, "导出失败", str(exc))
+            message = str(exc)
+            if message == "No human-approved chapters are available for export":
+                message = "尚无人工通过的章节。请先完成 AI 审核、状态提取并点击“人工通过”。"
+            QMessageBox.warning(self, "导出失败", message)
             return
         self.log(f"[studio] exported: {output}")
+        QMessageBox.information(self, "导出完成", f"Word 文档已保存到：\n{output}")
 
     def backup_current_project(self) -> None:
         if self.current_project_path is None:

@@ -316,6 +316,7 @@ def evaluate_model_with_response(
                 "High or critical issues require evidence from the full chapter text, not only the context."
             ),
             "required_root": "candidates",
+            "json_schema": ModelEvaluationResponse.model_json_schema(),
         },
     }
     text, response = DeepSeekClient(settings).generate(
